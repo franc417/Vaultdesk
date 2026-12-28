@@ -16,18 +16,32 @@ The script detects your distro and desktop, installs the packages, builds VaultD
 curl -fsSL https://raw.githubusercontent.com/franc417/Vaultdesk/main/install.sh | bash -s -- --uninstall
 ```
 
-## Status: version 0.2
+## Status: version 0.3
 
-**Works:** a home page with **+ New machine**; create from an ISO or import a disk image (qcow2, raw, vmdk, vdi) into an encrypted disk; start, view, pause, shut down, restart, force off, delete; per-machine settings (CPU, memory, network, port forwarding); slide-out controls panel; folder sharing; network modes (NAT, isolated, offline) and a cable switch; ISO downloads for Kali, Debian, Ubuntu and Arch with SHA-256 checks; full screen (Ctrl+Alt+F).
+**Works:** home page and running view styled after the mockups; search; create from an ISO or import a disk image; encrypted disks; start, pause, shut down, restart, force off, delete; per-machine settings; controls panel; folder sharing; NAT, isolated, offline and bridged networking; sound on/off and volume; ISO downloads with a progress bar and SHA-256 check; live CPU and RAM; full screen (Ctrl+Alt+F).
 
-**Not finished:** bridged networking, sound controls, download progress, and parts of the mockup design. Windows comes after Linux.
+**Not finished:** the New machine page, dialogs, Activity and Settings do not match the mockups yet. Windows comes after Linux.
 
-**Not yet tested:** the ISO downloads, file transfer through the shared folder, installing a real OS.
+**Not yet tested:** real publisher downloads, bridged networking, sound volume, file transfer through the shared folder, installing a real OS.
+
+## Bridged networking
+
+Bridged mode puts the machine on your local network like a separate computer. It needs a **wired** connection (Wi-Fi cannot be bridged) and NetworkManager. Set it up once, using your interface name from `ip link`:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/franc417/Vaultdesk/main/scripts/bridge-setup.sh | sudo bash -s -- enp3s0
+```
+
+This creates the bridge `br0` and lets QEMU use it. Your connection may drop for a few seconds. Then choose **Bridged (br0)** in the machine's settings.
+
+## Sound
+
+The slider changes VaultDesk's own volume through `pactl` (PipeWire or PulseAudio). It takes effect while the guest is playing sound.
 
 ## Use
 
 1. Open **OS images** to download an installer, or bring your own ISO or disk image.
-2. Press **+ New machine**. Choose a name, disk size, memory, CPUs, the ISO and a passphrase.
+2. Press **+**. Choose a name, disk size, memory, CPUs, the ISO and a passphrase.
 3. Press play, enter the passphrase and follow the installer.
 
 Inside a Linux guest, install `spice-vdagent` so the screen follows the window size, and `spice-webdavd` to see the shared folder. Hover the controls icon to peek at the panel, click it to pin it.
@@ -75,6 +89,7 @@ VAULTDESK_SRC="$PWD" ./install.sh
 ![Home](docs/screens/app-home.png)
 ![A running machine at its boot screen](docs/screens/app-viewer.png)
 ![The controls panel](docs/screens/app-panel.png)
+![Downloading an ISO](docs/screens/app-download.png)
 
 ## Design of the finished product
 

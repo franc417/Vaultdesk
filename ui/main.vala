@@ -5,10 +5,15 @@ const string CSS = """
 window, list, row { background: #ffffff; color: #1f2633; font-size: 13px; }
 label, image { color: #1f2633; } .dim-label { color: #5d6778; } .title { font-size: 18px; font-weight: bold; }
 button { background: #ffffff; background-image: none; color: #1f2633; border: 1px solid #d5d9e0; border-radius: 6px; box-shadow: none; text-shadow: none; }
-button:hover { background: #eef0f4; } button.flat { border-color: transparent; }
+button:hover { background: #eef0f4; }
+headerbar { background: #ffffff; background-image: none; border-bottom: 1px solid #e6e8ec; min-height: 40px; box-shadow: none; }
+headerbar label, headerbar image { color: #1f2633; }
+window, entry, button { font-family: Inter, "Noto Sans", sans-serif; }
+entry { background: #ffffff; color: #1f2633; border: 1px solid #d5d9e0; border-radius: 6px; }
+progressbar progress { background: #1f2633; background-image: none; } button.flat { border-color: transparent; }
 button.primary, button.primary label { background: #1f2633; color: #ffffff; }
 .rail { border-right: 1px solid #e6e8ec; } row { border-bottom: 1px solid #eef0f4; }
-.panel { background: #ffffff; border-right: 1px solid #e6e8ec; }
+.panel { background: #ffffff; border-right: 1px solid #e6e8ec; padding: 12px; }
 """;
 
 void style () {
@@ -28,6 +33,7 @@ Gtk.ComboBoxText net_box (string now) {
     c.append ("nat", "NAT (internet)");
     c.append ("isolated", "Isolated");
     c.append ("offline", "Offline");
+    c.append ("bridged", "Bridged (br0)");
     c.active_id = now == "" ? "nat" : now;
     return c;
 }
@@ -45,6 +51,10 @@ void show_error (Gtk.Window? parent, string text) {
 }
 
 string call (Gtk.Window? parent, string[] args, string? input = null) {
+    if (args[0] != "list" && args[0] != "sock") {
+        var log = FileStream.open (Environment.get_home_dir () + "/.vaultdesk-activity", "a");
+        if (log != null) log.printf ("%s  %s\n", new DateTime.now_local ().format ("%d %b %H:%M"), string.joinv (" ", args));
+    }
     try {
         var p = spawn (args);
         string output, errors;
@@ -55,8 +65,60 @@ string call (Gtk.Window? parent, string[] args, string? input = null) {
     return "";
 }
 
+// Same stroke icons as the mockups.
+Gtk.Image glyph (string name) {
+    string d;
+    switch (name) {
+        case "media-playback-start-symbolic": d = "M7 5l12 7-12 7z"; break;
+        case "media-playback-pause-symbolic": d = "M8 5v14M16 5v14"; break;
+        case "system-shutdown-symbolic": d = "M12 3v9M6.5 7a8 8 0 1 0 11 0"; break;
+        case "view-fullscreen-symbolic": d = "M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5"; break;
+        case "view-list-symbolic": d = "M4 5h16v14H4zM9 5v14"; break;
+        case "video-display-symbolic": d = "M4 5h16v11H4zM8 20h8"; break;
+        case "user-trash-symbolic": d = "M5 7h14M9 7V4h6v3M7 7l1 13h8l1-13"; break;
+        case "process-stop-symbolic": d = "M6 6l12 12M18 6L6 18"; break;
+        case "back": d = "M15 5l-7 7 7 7"; break;
+        case "plus": d = "M12 5v14M5 12h14"; break;
+        case "disc": d = "M12 3a9 9 0 1 0 0 18a9 9 0 1 0 0-18zM12 10a2 2 0 1 0 0 4a2 2 0 1 0 0-4z"; break;
+        case "log": d = "M3 12h4l3-7 4 14 3-7h4"; break;
+        case "restart": d = "M20 12a8 8 0 1 1-3-6M17 2v5h-5"; break;
+        case "keys": d = "M3 7h18v10H3zM7 14h10"; break;
+        default: d = "M10.3 3h3.4l.5 2.4 1.7 1 2.3-.8 1.7 3-1.8 1.6v1.6l1.8 1.6-1.7 3-2.3-.8-1.7 1-.5 2.4h-3.4l-.5-2.4-1.7-1-2.3.8-1.7-3 1.8-1.6v-1.6L4.1 8.6l1.7-3 2.3.8 1.7-1zM12 9a3 3 0 1 0 0 6a3 3 0 1 0 0-6z"; break;
+    }
+    var svg = @"<svg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='#1f2633' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'><path d='$d'/></svg>";
+    try {
+        var loader = new Gdk.PixbufLoader.with_type ("svg");
+        loader.write (svg.data);
+        loader.close ();
+        return new Gtk.Image.from_pixbuf (loader.get_pixbuf ());
+    } catch (Error e) { return new Gtk.Image.from_icon_name (name, Gtk.IconSize.MENU); }
+}
+
+void pactl_apply (bool on, int volume) {
+    try {
+        string output;
+        new Subprocess (SubprocessFlags.STDOUT_PIPE, "pactl", "list", "sink-inputs").communicate_utf8 (null, null, out output, null);
+        string id = "";
+        foreach (var line in output.split ("\n")) {
+            if (line.has_prefix ("Sink Input #")) id = line.substring (12);
+            if (line.contains (@"application.process.id = \"$((int) Posix.getpid ())\"")) {
+                new Subprocess (SubprocessFlags.NONE, "pactl", "set-sink-input-mute", id, on ? "0" : "1");
+                new Subprocess (SubprocessFlags.NONE, "pactl", "set-sink-input-volume", id, @"$volume%");
+            }
+        }
+    } catch (Error e) { warning (e.message); }
+}
+
+Gtk.Label heading_label (string text) {
+    var l = new Gtk.Label (null);
+    l.set_markup ("<b>" + text + "</b>");
+    l.xalign = 0;
+    return l;
+}
+
 Gtk.Button tool (string name, string tip) {
-    var b = new Gtk.Button.from_icon_name (name, Gtk.IconSize.SMALL_TOOLBAR);
+    var b = new Gtk.Button ();
+    b.add (glyph (name));
     b.tooltip_text = tip;
     b.get_style_context ().add_class ("flat");
     return b;
@@ -80,9 +142,19 @@ class Viewer : Gtk.Window {
         pause.clicked.connect (() => { call (this, { paused ? "resume" : "pause", name }); paused = !paused; });
         off.clicked.connect (() => call (this, { "shutdown", name }));
         fs.clicked.connect (toggle_full);
-        bar.pack_start (pause, false, false);
-        bar.pack_start (off, false, false);
+        var back = tool ("back", "Machines");
+        back.clicked.connect (() => destroy ());
+        var info = new Gtk.Label ("Running");
+        info.get_style_context ().add_class ("dim-label");
+        bar.margin = 4;
+        bar.pack_start (back, false, false);
+        bar.pack_start (heading_label (name), false, false);
+        bar.pack_start (info, false, false, 6);
+        bar.pack_end (pause, false, false);
+        bar.pack_end (off, false, false);
+        bar.reorder_child (off, 0);
         bar.pack_end (fs, false, false);
+        bar.reorder_child (fs, 0);
         body.pack_start (bar, false, false);
         var stage = new Gtk.Overlay ();
         var screen = new Gtk.Box (Gtk.Orientation.VERTICAL, 0);
@@ -91,21 +163,34 @@ class Viewer : Gtk.Window {
         slide.transition_type = Gtk.RevealerTransitionType.SLIDE_RIGHT;
         slide.halign = Gtk.Align.START;
         var side = new Gtk.Box (Gtk.Orientation.VERTICAL, 8);
-        side.border_width = 12;
+        side.border_width = 0;
         side.width_request = 200;
         side.get_style_context ().add_class ("panel");
         var folder = new Gtk.FileChooserButton ("Shared folder", Gtk.FileChooserAction.SELECT_FOLDER);
         var cable = new Gtk.CheckButton.with_label ("Network cable connected");
         cable.active = true;
-        var cad = text_button ("Send Ctrl+Alt+Del");
-        var reset = text_button ("Restart");
-        var kill = text_button ("Force off");
-        side.add (new Gtk.Label ("Shared folder"));
+        var cad = tool ("keys", "Send Ctrl+Alt+Del");
+        var reset = tool ("restart", "Restart");
+        var kill = tool ("process-stop-symbolic", "Force off");
+        var sound = new Gtk.CheckButton.with_label ("Sound on");
+        sound.active = true;
+        var volume = new Gtk.Scale.with_range (Gtk.Orientation.HORIZONTAL, 0, 100, 5);
+        volume.set_value (100);
+        volume.draw_value = false;
+        sound.toggled.connect (() => pactl_apply (sound.active, (int) volume.get_value ()));
+        volume.value_changed.connect (() => pactl_apply (sound.active, (int) volume.get_value ()));
+        side.add (heading_label ("Sound"));
+        side.add (sound);
+        side.add (volume);
+        side.add (heading_label ("Shared folder"));
         side.add (folder);
+        side.add (heading_label ("Network"));
         side.add (cable);
-        side.add (cad);
-        side.add (reset);
-        side.add (kill);
+        var actions = new Gtk.Box (Gtk.Orientation.HORIZONTAL, 4);
+        actions.add (reset);
+        actions.add (cad);
+        actions.add (kill);
+        side.pack_end (actions, false, false);
         var hover = new Gtk.EventBox ();
         hover.add (side);
         slide.add (hover);
@@ -115,6 +200,23 @@ class Viewer : Gtk.Window {
         var menu = tool ("view-list-symbolic", "Controls");
         bar.pack_start (menu, false, false);
         bar.reorder_child (menu, 0);
+        var pidfile = call (this, { "sock", name }).strip ().replace (".spice", ".pid");
+        uint64 last = 0;
+        var stats = Timeout.add_seconds (2, () => {
+            try {
+                string pid, stat;
+                FileUtils.get_contents (pidfile, out pid);
+                FileUtils.get_contents ("/proc/" + pid.strip () + "/stat", out stat);
+                var f = stat.substring (stat.last_index_of (")") + 2).split (" ");
+                var ticks = uint64.parse (f[11]) + uint64.parse (f[12]);
+                var cpu = last == 0 ? 0 : (ticks - last) * 100 / (2 * Posix.sysconf (Posix._SC_CLK_TCK) * get_num_processors ());
+                last = ticks;
+                var ram = uint64.parse (f[21]) * Posix.sysconf (Posix._SC_PAGESIZE) / 1073741824.0;
+                info.label = "Running, CPU %d%%, RAM %.1f GB".printf ((int) cpu, ram);
+            } catch (Error e) { info.label = "Running"; }
+            return true;
+        });
+        destroy.connect (() => Source.remove (stats));
         menu.enter_notify_event.connect (() => { if (!pinned) { side.opacity = 0.75; slide.reveal_child = true; } return false; });
         menu.clicked.connect (() => { pinned = !pinned; side.opacity = 1; slide.reveal_child = pinned; });
         folder.file_set.connect (() => session.shared_dir = folder.get_filename ());
@@ -163,11 +265,32 @@ class Home : Gtk.ApplicationWindow {
     Gtk.ListBox list = new Gtk.ListBox ();
     string shown = "?";
     Gtk.Label status = new Gtk.Label ("");
+    Gtk.ProgressBar progress = new Gtk.ProgressBar ();
+    Gtk.Label footer = new Gtk.Label ("");
+
+    void note (string heading, string text) {
+        var d = new Gtk.MessageDialog (this, Gtk.DialogFlags.MODAL, Gtk.MessageType.OTHER, Gtk.ButtonsType.CLOSE, "%s", heading);
+        d.secondary_text = text;
+        d.run ();
+        d.destroy ();
+    }
 
     public Home (Gtk.Application app) {
         Object (application: app);
         set_default_size (860, 480);
         title = "VaultDesk";
+        var header = new Gtk.HeaderBar ();
+        header.show_close_button = true;
+        header.set_custom_title (new Gtk.Label (""));
+        header.pack_start (heading_label ("VaultDesk"));
+        var plus = tool ("plus", "New machine");
+        plus.clicked.connect (new_machine);
+        var search = new Gtk.SearchEntry ();
+        search.placeholder_text = "Search";
+        search.search_changed.connect (() => list.set_filter_func ((r) => r.get_child ().name.contains (search.text)));
+        header.pack_end (plus);
+        header.pack_end (search);
+        set_titlebar (header);
         list.selection_mode = Gtk.SelectionMode.NONE;
         list.set_placeholder (make_placeholder ());
         var scroll = new Gtk.ScrolledWindow (null, null);
@@ -176,23 +299,33 @@ class Home : Gtk.ApplicationWindow {
         var rail = new Gtk.Box (Gtk.Orientation.VERTICAL, 6);
         rail.border_width = 10;
         rail.get_style_context ().add_class ("rail");
-        var machines = text_button ("Machines");
-        var images = text_button ("OS images");
+        var machines = tool ("video-display-symbolic", "Machines");
+        var images = tool ("disc", "OS images");
+        var activity = tool ("log", "Activity");
+        var prefs = tool ("emblem-system-symbolic", "Settings");
+        activity.clicked.connect (() => {
+            string text = "Nothing yet.";
+            try { FileUtils.get_contents (Environment.get_home_dir () + "/.vaultdesk-activity", out text); } catch (Error e) {}
+            var lines = text.strip ().split ("\n");
+            note ("Activity", string.joinv ("\n", lines[int.max (0, lines.length - 20):lines.length]));
+        });
+        prefs.clicked.connect (() => note ("Settings", "Machines folder: ~/VaultDesk\n" + footer.label));
         images.clicked.connect (os_images);
         rail.add (machines);
         rail.add (images);
+        rail.add (activity);
+        rail.add (prefs);
         var main_area = new Gtk.Box (Gtk.Orientation.VERTICAL, 8);
-        var top = new Gtk.Box (Gtk.Orientation.HORIZONTAL, 8);
-        top.border_width = 12;
-        var heading = new Gtk.Label ("Machines");
-        heading.get_style_context ().add_class ("title");
-        var create = text_button ("+ New machine", true);
-        create.clicked.connect (new_machine);
-        top.pack_start (heading, false, false);
-        top.pack_end (create, false, false);
-        main_area.pack_start (top, false, false);
-        main_area.pack_start (scroll, true, true);
-        main_area.pack_start (status, false, false, 6);
+                main_area.pack_start (scroll, true, true);
+        progress.show_text = true;
+        progress.no_show_all = true;
+        progress.margin = 8;
+        footer.xalign = 0;
+        footer.margin = 12;
+        footer.get_style_context ().add_class ("dim-label");
+        main_area.pack_start (status, false, false);
+        main_area.pack_start (progress, false, false);
+        main_area.pack_start (footer, false, false);
         page.pack_start (rail, false, false);
         page.pack_start (main_area, true, true);
         add (page);
@@ -203,19 +336,24 @@ class Home : Gtk.ApplicationWindow {
     }
 
     Gtk.Widget make_placeholder () {
-        var l = new Gtk.Label ("No machines yet. Press + New machine to create one.");
+        var l = new Gtk.Label ("No machines yet. Press + the + button to create a machine.");
         l.show ();
         return l;
     }
 
     void refresh () {
+        try {
+            var fs = File.new_for_path (Environment.get_home_dir ()).query_filesystem_info ("filesystem::free");
+            footer.label = (FileUtils.test ("/dev/kvm", FileTest.EXISTS) ? "KVM ready. " : "KVM missing. ")
+                + "%d GB free.".printf ((int) (fs.get_attribute_uint64 ("filesystem::free") / 1000000000));
+        } catch (Error e) {}
         var now = call (this, { "list" });
         if (now == shown) return;
         shown = now;
         list.foreach ((w) => w.destroy ());
         foreach (var line in now.split ("\n")) {
             var f = line.split ("\t");
-            if (f.length == 7) list.add (row (f, @"$(f[1]) CPU, $(f[2]) MB, $(f[3] == "0" ? "imported disk" : f[3] + " GB")"));
+            if (f.length == 8) list.add (row (f, "%s, %s CPU, %.0f GB, %s".printf (f[7], f[1], int.parse (f[2]) / 1024.0, f[3] == "0" ? "imported disk" : f[3] + " GB disk")));
         }
         list.show_all ();
     }
@@ -224,14 +362,25 @@ class Home : Gtk.ApplicationWindow {
         string name = f[0], state = f[4], cpu = f[1], mem = f[2], net = f[5], fwd = f[6];
         var box = new Gtk.Box (Gtk.Orientation.HORIZONTAL, 12);
         box.margin = 6;
-        var title = new Gtk.Label (name);
+        box.name = name;
+        var color = state == "running" ? "#0b6e4f" : state == "paused" ? "#855400" : "#5d6778";
+        var dot = new Gtk.Label (null);
+        dot.set_markup (@"<span foreground='$color'>●</span>");
+        box.pack_start (dot, false, false);
+        var title = new Gtk.Label (null);
+        title.set_markup ("<b>" + name + "</b>");
         title.xalign = 0;
         title.width_chars = 16;
-        var detail = new Gtk.Label (@"$info  ($state)");
+        var detail = new Gtk.Label (info);
+        var status_text = new Gtk.Label (null);
+        status_text.set_markup (@"<span foreground='$color'>$(state.substring (0, 1).up () + state.substring (1))</span>");
+        status_text.width_chars = 9;
+        status_text.xalign = 0;
         detail.xalign = 0;
         detail.get_style_context ().add_class ("dim-label");
         box.pack_start (title, false, false);
         box.pack_start (detail, true, true);
+        box.pack_start (status_text, false, false);
         if (state == "off") {
             var play = tool ("media-playback-start-symbolic", "Start");
             play.clicked.connect (() => start (name));
@@ -304,18 +453,39 @@ class Home : Gtk.ApplicationWindow {
         d.destroy ();
     }
 
+    async void follow (Subprocess p, string distro) {
+        progress.fraction = 0;
+        progress.text = @"Starting $distro download";
+        progress.show ();
+        try {
+            var lines = new DataInputStream (p.get_stdout_pipe ());
+            string? line;
+            string saved = "";
+            while ((line = yield lines.read_line_async ()) != null) {
+                var w = line.split (" ");
+                if (w.length == 3 && w[0] == "PROGRESS") {
+                    var got = double.parse (w[1]);
+                    var total = double.parse (w[2]);
+                    if (total > 0) progress.fraction = got / total; else progress.pulse ();
+                    progress.text = "Downloading %s: %.0f%% (%.2f of %.2f GB)".printf (distro, progress.fraction * 100, got / 1e9, total / 1e9);
+                } else if (line == "VERIFY") progress.text = "Checking " + distro;
+                else saved = line;
+            }
+            yield p.wait_async ();
+            progress.hide ();
+            if (p.get_successful ()) status.label = "Saved " + saved;
+            else {
+                var errors = new DataInputStream (p.get_stderr_pipe ());
+                show_error (this, (yield errors.read_line_async ()) ?? "Download failed");
+            }
+        } catch (Error e) { show_error (this, e.message); }
+    }
+
     void fetch (string distro) {
         try {
             var p = spawn ({ "download", distro });
-            status.label = @"Downloading $distro. Keep VaultDesk open.";
-            p.communicate_utf8_async.begin (null, null, (o, res) => {
-                try {
-                    string output, errors;
-                    p.communicate_utf8_async.end (res, out output, out errors);
-                    status.label = p.get_successful () ? "Saved " + output.strip () : "";
-                    if (!p.get_successful ()) show_error (this, errors);
-                } catch (Error e) { show_error (this, e.message); }
-            });
+            status.label = "";
+            follow.begin (p, distro);
         } catch (Error e) { show_error (this, e.message); }
     }
 

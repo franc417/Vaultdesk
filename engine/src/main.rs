@@ -122,6 +122,10 @@ fn start(name: &str) -> Res {
     // Disk first, then CD: an empty disk falls through to the installer.
     let nic = match get("net").as_str() {
         "offline" => "none".to_string(),
+        "bridged" => {
+            if !Path::new("/sys/class/net/br0/bridge").exists() { return Err("No bridge br0. See Bridged networking in the README.".into()); }
+            "bridge,id=n0,br=br0,model=virtio-net-pci".to_string()
+        }
         "isolated" => "user,id=n0,model=virtio-net-pci,restrict=on".to_string(),
         _ => match get("fwd").split_once(':') {
             Some((h, g)) => format!("user,id=n0,model=virtio-net-pci,hostfwd=tcp:127.0.0.1:{h}-:{g}"),
@@ -129,6 +133,7 @@ fn start(name: &str) -> Res {
         },
     };
     q.args(["-nic", &nic]);
+    q.arg("-pidfile").arg(run.join(format!("{name}.pid")));
     q.args(["-boot", "order=cd", "-vga", "virtio", "-display", "none",
             "-device", "virtio-serial-pci", "-chardev", "spicevmc,id=agent,name=vdagent",
             "-device", "virtserialport,chardev=agent,name=com.redhat.spice.0",
@@ -145,7 +150,7 @@ fn set(name: &str, cpus: u32, ram: u32, net: &str, fwd: &str) -> Res {
     check_name(name)?;
     let c = conf(name)?;
     let port = |p: &str| p.parse::<u16>().is_ok_and(|v| v > 0);
-    if !(1..=64).contains(&cpus) || !(512..=262144).contains(&ram) || !["nat", "offline", "isolated"].contains(&net)
+    if !(1..=64).contains(&cpus) || !(512..=262144).contains(&ram) || !["nat", "offline", "isolated", "bridged"].contains(&net)
         || !(fwd.is_empty() || fwd.split_once(':').is_some_and(|(h, g)| port(h) && port(g))) {
         return Err("Check CPUs, memory, network and port (host:guest)".into());
     }
@@ -167,6 +172,7 @@ fn download(distro: &str) -> Res {
         let o = c.output().map_err(err)?;
         if o.status.success() { Ok(String::from_utf8_lossy(&o.stdout).into()) } else { Err(String::from_utf8_lossy(&o.stderr).into()) }
     };
+    let base = env::var("VAULTDESK_MIRROR").unwrap_or_else(|_| base.to_string());
     let list = out(Command::new("curl").args(["-fsSL", &format!("{base}{sums}")]))?;
     let (hash, file) = list.lines().filter_map(|l| l.split_once(char::is_whitespace))
         .map(|(h, f)| (h, f.trim().trim_start_matches('*')))
@@ -176,7 +182,20 @@ fn download(distro: &str) -> Res {
     fs::create_dir_all(&dir).map_err(err)?;
     let (done, part) = (dir.join(file), dir.join(format!("{file}.part")));
     if !done.exists() {
-        out(Command::new("curl").args(["-fsSL", "--retry", "3", "-C", "-", "-o"]).arg(&part).arg(format!("{base}{file}")))?;
+        let url = format!("{base}{file}");
+        let total: u64 = out(Command::new("curl").args(["-fsSLI", &url]))?.lines()
+            .filter_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:").and_then(|v| v.trim().parse().ok())).last().unwrap_or(0);
+        let mut child = Command::new("curl").args(["-fsSL", "--retry", "3", "-C", "-", "-o"]).arg(&part).arg(&url).spawn().map_err(err)?;
+        loop {
+            if let Some(status) = child.try_wait().map_err(err)? {
+                if !status.success() { return Err("Download failed. Try again to resume it.".into()); }
+                break;
+            }
+            let got = fs::metadata(&part).map(|m| m.len()).unwrap_or(0);
+            if writeln!(std::io::stdout(), "PROGRESS {got} {total}").is_err() { let _ = child.kill(); return Err("Cancelled".into()); }
+            std::thread::sleep(Duration::from_millis(400));
+        }
+        println!("VERIFY");
         if !out(Command::new("sha256sum").arg(&part))?.starts_with(hash) {
             let _ = fs::remove_file(&part);
             return Err("Checksum does not match, download removed".into());
@@ -199,7 +218,9 @@ fn main() {
             for n in names {
                 if let Ok(c) = conf(&n) {
                     let g = |k: &str| c.get(k).cloned().unwrap_or_default();
-                    println!("{n}\t{}\t{}\t{}\t{}\t{}\t{}", g("cpus"), g("ram"), g("disk"), state(&n), g("net"), g("fwd"));
+                    let iso = g("iso").to_lowercase();
+                    let os = ["Kali", "Debian", "Ubuntu", "Arch"].iter().find(|o| iso.rsplit('/').next().unwrap_or("").contains(&o.to_lowercase())).copied().unwrap_or("Linux");
+                    println!("{n}\t{}\t{}\t{}\t{}\t{}\t{}\t{os}", g("cpus"), g("ram"), g("disk"), state(&n), g("net"), g("fwd"));
                 }
             }
             Ok(())
