@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=VaultDesk
+Comment=Encrypted virtual machines
+Exec=vaultdesk
+Icon=vaultdesk
+Categories=System;Emulator;
+Terminal=false
