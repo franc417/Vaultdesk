@@ -16,19 +16,21 @@ The script detects your distro and desktop, installs the packages, builds VaultD
 curl -fsSL https://raw.githubusercontent.com/franc417/Vaultdesk/main/install.sh | bash -s -- --uninstall
 ```
 
-## Status: version 0.1
+## Status: version 0.2
 
-**Works:** create a machine from an installer ISO with an encrypted disk, start it with its passphrase, view it inside the app, pause, resume, shut down, force off, delete, full screen (Ctrl+Alt+F).
+**Works:** a home page with **+ New machine**; create from an ISO or import a disk image (qcow2, raw, vmdk, vdi) into an encrypted disk; start, view, pause, shut down, restart, force off, delete; per-machine settings (CPU, memory, network, port forwarding); slide-out controls panel; folder sharing; network modes (NAT, isolated, offline) and a cable switch; ISO downloads for Kali, Debian, Ubuntu and Arch with SHA-256 checks; full screen (Ctrl+Alt+F).
 
-**Not built yet:** ISO downloads, per-machine settings, the slide-out panel, shared folders, network modes, importing disk images, and the final visual design. Windows comes after Linux.
+**Not finished:** bridged networking, sound controls, download progress, and parts of the mockup design. Windows comes after Linux.
+
+**Not yet tested:** the ISO downloads, file transfer through the shared folder, installing a real OS.
 
 ## Use
 
-1. Download an installer ISO, for example from your distro's website, and check its checksum.
-2. Open VaultDesk and press **+**. Choose a name, disk size, memory, CPUs, the ISO and a passphrase.
+1. Open **OS images** to download an installer, or bring your own ISO or disk image.
+2. Press **+ New machine**. Choose a name, disk size, memory, CPUs, the ISO and a passphrase.
 3. Press play, enter the passphrase and follow the installer.
 
-Inside a Linux guest, install `spice-vdagent` so the screen follows the window size.
+Inside a Linux guest, install `spice-vdagent` so the screen follows the window size, and `spice-webdavd` to see the shared folder. Hover the controls icon to peek at the panel, click it to pin it.
 
 ## Where things are kept
 
@@ -43,7 +45,8 @@ Set `VAULTDESK_HOME` to keep machines somewhere else.
 ## Security
 
 - The passphrase is passed to QEMU over a pipe. It is not saved or put on a command line. **If you forget it, the data is gone.**
-- Only the virtual disk is encrypted. Machine names, settings and your ISO are not.
+- Only the virtual disk is encrypted. Machine names, settings, ISOs and anything you share are not. An imported source image stays unencrypted where it was.
+- Downloads are checked against the publisher's checksum list, not its signature.
 - The screen and control sockets are local, in a directory only your user can open.
 
 ## Compatibility
@@ -71,6 +74,7 @@ VAULTDESK_SRC="$PWD" ./install.sh
 
 ![Home](docs/screens/app-home.png)
 ![A running machine at its boot screen](docs/screens/app-viewer.png)
+![The controls panel](docs/screens/app-panel.png)
 
 ## Design of the finished product
 

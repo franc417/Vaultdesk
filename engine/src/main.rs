@@ -22,7 +22,7 @@ fn run_dir() -> Result<PathBuf, String> {
 }
 
 fn check_name(n: &str) -> Res {
-    let ok = !n.is_empty() && n.len() <= 40 && !n.starts_with('-')
+    let ok = !n.is_empty() && n.len() <= 40 && !n.starts_with('-') && n != "isos"
         && n.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
     if ok { Ok(()) } else { Err("Name: use up to 40 letters, numbers, - or _".into()) }
 }
@@ -54,16 +54,18 @@ fn create(name: &str, disk: u32, ram: u32, cpus: u32, iso: &str) -> Res {
         return Err("Disk 4-4000 GB, memory 512-262144 MB, CPUs 1-64".into());
     }
     let iso = fs::canonicalize(iso).map_err(|_| "ISO file not found".to_string())?;
+    let is_iso = iso.extension().is_some_and(|e| e.eq_ignore_ascii_case("iso"));
     let pass = passphrase()?;
     if pass.chars().count() < 8 { return Err("Passphrase needs at least 8 characters".into()); }
     fs::create_dir_all(home()).map_err(err)?;
     let dir = home().join(name);
     fs::DirBuilder::new().mode(0o700).create(&dir).map_err(|_| format!("{name} already exists"))?;
     let mut c = Command::new("qemu-img");
-    c.args(["create", "-q", "-f", "qcow2", "--object", "secret,id=k,file=/dev/stdin",
-            "-o", "encrypt.format=luks,encrypt.key-secret=k"]).arg(dir.join("disk.qcow2")).arg(format!("{disk}G"));
+    c.args(if is_iso { ["create", "-q", "-f"] } else { ["convert", "-q", "-O"] }).args(["qcow2", "--object", "secret,id=k,file=/dev/stdin",
+            "-o", "encrypt.format=luks,encrypt.key-secret=k"]);
+    if is_iso { c.arg(dir.join("disk.qcow2")).arg(format!("{disk}G")); } else { c.arg(&iso).arg(dir.join("disk.qcow2")); }
     let made = feed(c, &pass).and_then(|_| fs::write(dir.join("vm.conf"),
-        format!("cpus={cpus}\nram={ram}\ndisk={disk}\niso={}\n", iso.display())).map_err(err));
+        format!("cpus={cpus}\nram={ram}\ndisk={}\niso={}\n", if is_iso { disk } else { 0 }, if is_iso { iso.display().to_string() } else { String::new() })).map_err(err));
     if made.is_err() { let _ = fs::remove_dir_all(&dir); }
     made
 }
@@ -77,7 +79,8 @@ fn qmp(name: &str, command: &str) -> Result<String, String> {
     r.read_line(&mut line).map_err(err)?; // greeting
     let mut reply = String::new();
     for c in ["qmp_capabilities", command] {
-        writeln!(w, "{{\"execute\":\"{c}\"}}").map_err(err)?;
+        let msg = if c.starts_with('{') { c.to_string() } else { format!("{{\"execute\":\"{c}\"}}") };
+        writeln!(w, "{msg}").map_err(err)?;
         loop {
             reply.clear();
             if r.read_line(&mut reply).map_err(err)? == 0 { return Ok(reply); }
@@ -117,13 +120,71 @@ fn start(name: &str) -> Res {
     let iso = get("iso");
     if Path::new(&iso).is_file() { q.args(["-cdrom", &iso]); }
     // Disk first, then CD: an empty disk falls through to the installer.
-    q.args(["-boot", "order=cd", "-nic", "user,model=virtio-net-pci", "-vga", "virtio", "-display", "none",
+    let nic = match get("net").as_str() {
+        "offline" => "none".to_string(),
+        "isolated" => "user,id=n0,model=virtio-net-pci,restrict=on".to_string(),
+        _ => match get("fwd").split_once(':') {
+            Some((h, g)) => format!("user,id=n0,model=virtio-net-pci,hostfwd=tcp:127.0.0.1:{h}-:{g}"),
+            None => "user,id=n0,model=virtio-net-pci".to_string(),
+        },
+    };
+    q.args(["-nic", &nic]);
+    q.args(["-boot", "order=cd", "-vga", "virtio", "-display", "none",
             "-device", "virtio-serial-pci", "-chardev", "spicevmc,id=agent,name=vdagent",
             "-device", "virtserialport,chardev=agent,name=com.redhat.spice.0",
             "-audiodev", "spice,id=snd", "-device", "intel-hda", "-device", "hda-output,audiodev=snd", "-spice"])
         .arg(format!("unix=on,addr={},disable-ticketing=on", esc(&spice)))
         .arg("-qmp").arg(format!("unix:{},server=on,wait=off", esc(&mon)));
+    // Folder sharing. Must come after the virtio-serial bus above.
+    q.args(["-chardev", "spiceport,id=dav,name=org.spice-space.webdav.0",
+            "-device", "virtserialport,chardev=dav,name=org.spice-space.webdav.0"]);
     feed(q, &pass)
+}
+
+fn set(name: &str, cpus: u32, ram: u32, net: &str, fwd: &str) -> Res {
+    check_name(name)?;
+    let c = conf(name)?;
+    let port = |p: &str| p.parse::<u16>().is_ok_and(|v| v > 0);
+    if !(1..=64).contains(&cpus) || !(512..=262144).contains(&ram) || !["nat", "offline", "isolated"].contains(&net)
+        || !(fwd.is_empty() || fwd.split_once(':').is_some_and(|(h, g)| port(h) && port(g))) {
+        return Err("Check CPUs, memory, network and port (host:guest)".into());
+    }
+    let g = |k: &str| c.get(k).cloned().unwrap_or_default();
+    fs::write(home().join(name).join("vm.conf"),
+        format!("cpus={cpus}\nram={ram}\ndisk={}\niso={}\nnet={net}\nfwd={fwd}\n", g("disk"), g("iso"))).map_err(err)
+}
+
+/// Official installer images, checked against the publisher's SHA-256 list.
+fn download(distro: &str) -> Res {
+    let (base, sums, end) = match distro {
+        "kali" => ("https://cdimage.kali.org/current/", "SHA256SUMS", "installer-amd64.iso"),
+        "debian" => ("https://cdimage.debian.org/debian-cd/current/amd64/iso-cd/", "SHA256SUMS", "-amd64-netinst.iso"),
+        "ubuntu" => ("https://releases.ubuntu.com/26.04/", "SHA256SUMS", "desktop-amd64.iso"),
+        "arch" => ("https://geo.mirror.pkgbuild.com/iso/latest/", "sha256sums.txt", "archlinux-x86_64.iso"),
+        _ => return Err("Choose kali, debian, ubuntu or arch".into()),
+    };
+    let out = |c: &mut Command| -> Result<String, String> {
+        let o = c.output().map_err(err)?;
+        if o.status.success() { Ok(String::from_utf8_lossy(&o.stdout).into()) } else { Err(String::from_utf8_lossy(&o.stderr).into()) }
+    };
+    let list = out(Command::new("curl").args(["-fsSL", &format!("{base}{sums}")]))?;
+    let (hash, file) = list.lines().filter_map(|l| l.split_once(char::is_whitespace))
+        .map(|(h, f)| (h, f.trim().trim_start_matches('*')))
+        .find(|(_, f)| f.ends_with(end) && !f.contains("edu") && !f.contains("mac") && !f.contains('/'))
+        .ok_or("Image not found in the publisher's list")?;
+    let dir = home().join("isos");
+    fs::create_dir_all(&dir).map_err(err)?;
+    let (done, part) = (dir.join(file), dir.join(format!("{file}.part")));
+    if !done.exists() {
+        out(Command::new("curl").args(["-fsSL", "--retry", "3", "-C", "-", "-o"]).arg(&part).arg(format!("{base}{file}")))?;
+        if !out(Command::new("sha256sum").arg(&part))?.starts_with(hash) {
+            let _ = fs::remove_file(&part);
+            return Err("Checksum does not match, download removed".into());
+        }
+        fs::rename(&part, &done).map_err(err)?;
+    }
+    println!("{}", done.display());
+    Ok(())
 }
 
 fn main() {
@@ -138,13 +199,17 @@ fn main() {
             for n in names {
                 if let Ok(c) = conf(&n) {
                     let g = |k: &str| c.get(k).cloned().unwrap_or_default();
-                    println!("{n}\t{}\t{}\t{}\t{}", g("cpus"), g("ram"), g("disk"), state(&n));
+                    println!("{n}\t{}\t{}\t{}\t{}\t{}\t{}", g("cpus"), g("ram"), g("disk"), state(&n), g("net"), g("fwd"));
                 }
             }
             Ok(())
         }
         ["create", n, disk, ram, cpus, iso] => create(n, num(disk), num(ram), num(cpus), iso),
         ["start", n] => start(n),
+        ["set", n, cpus, ram, net, fwd] => set(n, num(cpus), num(ram), net, fwd),
+        ["download", d] => download(d),
+        ["cable", n, v] => check_name(n).and_then(|_| qmp(n, &format!("{{\"execute\":\"set_link\",\"arguments\":{{\"name\":\"n0\",\"up\":{}}}}}", *v == "on")).map(|_| ())),
+        ["reset", n] => check_name(n).and_then(|_| qmp(n, "system_reset").map(|_| ())),
         ["sock", n] => check_name(n).and_then(|_| { println!("{}", run_dir()?.join(format!("{n}.spice")).display()); Ok(()) }),
         [cmd @ ("pause" | "resume" | "shutdown" | "kill"), n] => check_name(n).and_then(|_| {
             let q = match *cmd { "pause" => "stop", "resume" => "cont", "shutdown" => "system_powerdown", _ => "quit" };
