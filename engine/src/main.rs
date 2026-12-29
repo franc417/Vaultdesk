@@ -92,6 +92,19 @@ fn qmp(name: &str, command: &str) -> Result<String, String> {
     Ok(reply)
 }
 
+/// Asks the guest agent to power off. The order is only sent once the agent answers a ping,
+/// so it can never sit in the queue and shut the machine down later.
+fn agent_shutdown(name: &str) -> Option<()> {
+    let s = UnixStream::connect(run_dir().ok()?.join(format!("{name}.qga"))).ok()?;
+    s.set_read_timeout(Some(Duration::from_secs(1))).ok()?;
+    let mut w = s.try_clone().ok()?;
+    writeln!(w, "{{\"execute\":\"guest-ping\"}}").ok()?;
+    let mut line = String::new();
+    BufReader::new(s).read_line(&mut line).ok()?;
+    if line.contains("\"return\"") { writeln!(w, "{{\"execute\":\"guest-shutdown\"}}").ok()?; }
+    Some(())
+}
+
 fn state(name: &str) -> &'static str {
     match qmp(name, "query-status") {
         Ok(r) if r.contains("\"paused\"") => "paused",
@@ -143,6 +156,8 @@ fn start(name: &str) -> Res {
         .arg("-qmp").arg(format!("unix:{},server=on,wait=off", esc(&mon)));
     // Absolute pointer (no mouse grab) and, if chosen, a folder the guest mounts with tag "shared".
     q.args(["-device", "qemu-xhci", "-device", "usb-tablet"]);
+    q.arg("-chardev").arg(format!("socket,id=qga,path={},server=on,wait=off", esc(&run.join(format!("{name}.qga")))));
+    q.args(["-device", "virtserialport,chardev=qga,name=org.qemu.guest_agent.0"]);
     let share = get("share");
     if Path::new(&share).is_dir() {
         q.arg("-virtfs").arg(format!("local,path={},mount_tag=shared,security_model=none", esc(Path::new(&share))));
@@ -321,6 +336,7 @@ fn main() {
         ["sock", n] => check_name(n).and_then(|_| { println!("{}", run_dir()?.join(format!("{n}.spice")).display()); Ok(()) }),
         [cmd @ ("pause" | "resume" | "shutdown" | "kill"), n] => check_name(n).and_then(|_| {
             let q = match *cmd { "pause" => "stop", "resume" => "cont", "shutdown" => "system_powerdown", _ => "quit" };
+            if *cmd == "shutdown" { agent_shutdown(n); }
             qmp(n, q).map(|_| ())
         }),
         ["delete", n] => check_name(n).and_then(|_| {

@@ -4,14 +4,15 @@ set -e
 [ "$(id -u)" -eq 0 ] || { echo "Run as root (su -)."; exit 1; }
 if command -v apk >/dev/null; then
     sed -i '/community/s/^#//' /etc/apk/repositories; apk update
-    apk add spice-vdagent xrandr acpid
+    apk add spice-vdagent xrandr acpid qemu-guest-agent
+    rc-update add qemu-guest-agent default
     rc-update add spice-vdagentd default; rc-update add acpid default
     rc-service spice-vdagentd start || true; rc-service acpid start || true
     for m in 9p 9pnet_virtio; do grep -qx $m /etc/modules || echo $m >> /etc/modules; done
     rc-update add netmount default || true
-elif command -v apt-get >/dev/null; then apt-get update; apt-get install -y spice-vdagent x11-xserver-utils
-elif command -v dnf >/dev/null; then dnf install -y spice-vdagent xrandr
-elif command -v pacman >/dev/null; then pacman -S --needed --noconfirm spice-vdagent xorg-xrandr
+elif command -v apt-get >/dev/null; then apt-get update; apt-get install -y spice-vdagent x11-xserver-utils qemu-guest-agent
+elif command -v dnf >/dev/null; then dnf install -y spice-vdagent xrandr qemu-guest-agent
+elif command -v pacman >/dev/null; then pacman -S --needed --noconfirm spice-vdagent xorg-xrandr qemu-guest-agent
 fi
 
 # Xfce and other desktops do not follow the window by themselves.
