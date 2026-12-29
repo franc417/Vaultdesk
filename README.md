@@ -16,7 +16,7 @@ The script detects your distro and desktop, installs the packages, builds VaultD
 curl -fsSL https://raw.githubusercontent.com/franc417/Vaultdesk/main/install.sh | bash -s -- --uninstall
 ```
 
-## Status: version 0.5
+## Status: version 0.5.1
 
 **Works:** home page and running view styled after the mockups; search; create from an ISO or import a disk image; encrypted disks; start, pause, shut down, restart, force off, delete; per-machine settings; controls panel; folder sharing; NAT, isolated, offline and bridged networking; sound on/off and volume; background ISO downloads (Alpine, Kali, Debian, Ubuntu, Arch) over several connections, with progress, cancel, resume and SHA-256 check; live CPU and RAM; full screen (Ctrl+Alt+F).
 
@@ -34,7 +34,7 @@ vd update
 
 ## Set up a Linux guest
 
-For a screen that follows the window, a working power button and the shared folder, run this once **inside the guest** as root (`su -`):
+For copy and paste both ways, a screen that follows the window, a working power button and the shared folder, run this once **inside the guest** as root (`su -`):
 
 ```sh
 wget -qO- https://raw.githubusercontent.com/franc417/Vaultdesk/main/guest/setup.sh | sh
@@ -44,6 +44,16 @@ reboot
 Choose the folder in the controls panel, then shut down and start the machine. It appears at `/mnt/shared`. The guest can change anything inside that folder. Only the Alpine, apt, dnf and pacman paths exist, and none is tested in a real guest yet.
 
 In full screen, move the pointer to the top edge to get the exit button.
+
+Copy and paste needs `spice-vdagent` in the guest. To paste the command above into a fresh Alpine guest, first type these as root, then log out and in:
+
+```sh
+apk add spice-vdagent
+rc-update add spice-vdagentd
+rc-service spice-vdagentd start
+```
+
+In a guest terminal, paste with Ctrl+Shift+V.
 
 ## Testing every feature with a tiny system
 

@@ -284,6 +284,8 @@ class Viewer : Gtk.Window {
         });
 
         session.uri = "spice+unix://" + call (this, { "sock", name }).strip ();
+        // Copy and paste both ways; the guest needs spice-vdagent running.
+        Spice.GtkSession.get (session).auto_clipboard = true;
         session.channel_new.connect ((channel) => {
             if (channel is Spice.DisplayChannel) {
                 var display = new Spice.Display (session, channel.channel_id);
