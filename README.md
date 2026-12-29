@@ -16,7 +16,7 @@ The script detects your distro and desktop, installs the packages, builds VaultD
 curl -fsSL https://raw.githubusercontent.com/franc417/Vaultdesk/main/install.sh | bash -s -- --uninstall
 ```
 
-## Status: version 0.5.2
+## Status: version 0.6
 
 **Works:** home page and running view styled after the mockups; search; create from an ISO or import a disk image; encrypted disks; start, pause, shut down, restart, force off, delete; per-machine settings; controls panel; folder sharing; NAT, isolated, offline and bridged networking; sound on/off and volume; background ISO downloads (Alpine, Kali, Debian, Ubuntu, Arch) over several connections, with progress, cancel, resume and SHA-256 check; live CPU and RAM; full screen (Ctrl+Alt+F).
 
@@ -91,6 +91,14 @@ The slider changes VaultDesk's own volume through `pactl` (PipeWire or PulseAudi
 
 Inside a Linux guest, install `spice-vdagent` so the screen follows the window size. Hover the controls icon to peek at the panel, click it to pin it.
 
+## Start without a passphrase
+
+Open a machine's settings, turn off **Ask for the passphrase when starting**, type the passphrase once and save. It is checked against the disk and stored in your desktop keyring (GNOME Keyring or KWallet), never in VaultDesk's files. While this is off, anyone using your unlocked session can start the machine. With automatic login and an unlocked keyring, the protection is weaker. Turn it back on to remove the saved passphrase.
+
+## Screen size
+
+The guest follows the window. It is never asked for less than 1280×720, so a small window shows a scaled-down desktop and everything stays reachable.
+
 ## Where things are kept
 
 | What | Where |
@@ -135,6 +143,7 @@ VAULTDESK_SRC="$PWD" ./install.sh
 ![A running machine at its boot screen](docs/screens/app-viewer.png)
 ![The controls panel](docs/screens/app-panel.png)
 ![Downloading an ISO](docs/screens/app-download.png)
+![Machine settings](docs/screens/app-settings.png)
 
 ## Design of the finished product
 

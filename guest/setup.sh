@@ -18,7 +18,7 @@ fi
 # Xfce and other desktops do not follow the window by themselves.
 cat > /usr/local/bin/vd-resize <<'F'
 #!/bin/sh
-while sleep 1; do
+while sleep 0.3; do
     out=$(xrandr | awk '/ connected/{o=$1} /\+/ && !/\*/ && o {print o; exit}')
     [ -z "$out" ] || xrandr --output "$out" --auto
 done

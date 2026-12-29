@@ -2,24 +2,38 @@
 string engine;
 
 const string CSS = """
-window, list, row { background: #ffffff; color: #1f2633; font-size: 13px; }
-label, image { color: #1f2633; } .dim-label { color: #5d6778; } .title { font-size: 18px; font-weight: bold; }
-button { background: #ffffff; background-image: none; color: #1f2633; border: 1px solid #d5d9e0; border-radius: 6px; box-shadow: none; text-shadow: none; }
-button:hover { background: #eef0f4; }
-headerbar { background: #ffffff; background-image: none; border-bottom: 1px solid #e6e8ec; min-height: 40px; box-shadow: none; }
-headerbar label, headerbar image { color: #1f2633; }
-window, entry, button { font-family: Inter, "Noto Sans", sans-serif; }
-entry { background: #ffffff; color: #1f2633; border: 1px solid #d5d9e0; border-radius: 6px; }
-progressbar progress { background: #1f2633; background-image: none; } button.flat { border-color: transparent; }
-button.primary, button.primary label { background: #1f2633; color: #ffffff; }
-.rail { border-right: 1px solid #e6e8ec; } row { border-bottom: 1px solid #eef0f4; }
-.panel { background: #ffffff; border-right: 1px solid #e6e8ec; padding: 12px; }
+window { background: #f6f7f9; color: #111827; font-size: 13px; }
+window, entry, button, label { font-family: Inter, "Noto Sans", sans-serif; }
+label, image { color: #111827; }
+.dim-label { color: #6b7280; font-size: 12px; }
+.section { color: #6b7280; font-size: 11px; font-weight: bold; }
+headerbar { background: #ffffff; background-image: none; border: none; border-bottom: 1px solid #e5e7eb; box-shadow: none; min-height: 44px; padding: 0 8px; }
+button { background: #ffffff; background-image: none; color: #111827; border: 1px solid #d9dde3; border-radius: 8px; box-shadow: none; text-shadow: none; padding: 4px 12px; min-height: 24px; }
+button:hover { background: #f1f3f6; }
+button.flat, button.titlebutton { border-color: transparent; background: transparent; padding: 4px 7px; min-width: 18px; }
+button.flat:hover, button.titlebutton:hover { background: #eef0f4; }
+button.primary, button.primary label { background: #111827; border-color: #111827; color: #ffffff; }
+entry, spinbutton, combobox button { background: #ffffff; background-image: none; color: #111827; border: 1px solid #d9dde3; border-radius: 8px; box-shadow: none; min-height: 28px; }
+spinbutton entry, spinbutton button { border: none; }
+entry:focus { border-color: #111827; }
+list { background: #ffffff; border: 1px solid #e5e7eb; border-radius: 12px; }
+row { background: transparent; border-bottom: 1px solid #f0f1f4; padding: 4px 6px; }
+row:hover { background: #fafbfc; }
+.rail { background: #ffffff; border-right: 1px solid #e5e7eb; }
+.card { background: #ffffff; border: 1px solid #e5e7eb; border-radius: 12px; padding: 20px; }
+.panel { background: #ffffff; border-right: 1px solid #e5e7eb; padding: 14px; }
+popover { background: #ffffff; border: 1px solid #d9dde3; border-radius: 10px; }
+progressbar progress { background: #111827; background-image: none; }
 """;
 
+// The same look on every desktop: custom GTK themes and user stylesheets are overridden.
 void style () {
+    var settings = Gtk.Settings.get_default ();
+    settings.gtk_theme_name = "Adwaita";
+    settings.gtk_application_prefer_dark_theme = false;
     var p = new Gtk.CssProvider ();
     try { p.load_from_data (CSS); } catch (Error e) { warning (e.message); }
-    Gtk.StyleContext.add_provider_for_screen (Gdk.Screen.get_default (), p, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION);
+    Gtk.StyleContext.add_provider_for_screen (Gdk.Screen.get_default (), p, Gtk.STYLE_PROVIDER_PRIORITY_USER + 1);
 }
 
 Gtk.Button text_button (string label, bool primary = false) {
@@ -94,6 +108,39 @@ Gtk.Image glyph (string name) {
     } catch (Error e) { return new Gtk.Image.from_icon_name (name, Gtk.IconSize.MENU); }
 }
 
+// Saved passphrases live in the desktop keyring, never in a file of ours.
+string? secret_tool (string[] args, string? input) {
+    string[] argv = { "secret-tool" };
+    foreach (var a in args) argv += a;
+    try {
+        var p = new Subprocess.newv (argv, SubprocessFlags.STDIN_PIPE | SubprocessFlags.STDOUT_PIPE | SubprocessFlags.STDERR_SILENCE);
+        string output;
+        p.communicate_utf8 (input, null, out output, null);
+        return p.get_successful () ? output : null;
+    } catch (Error e) { return null; }
+}
+string? keyring_get (string name) { var v = secret_tool ({ "lookup", "app", "vaultdesk", "vm", name }, null); return v == "" ? null : v; }
+bool keyring_set (string name, string pass) { return secret_tool ({ "store", "--label=VaultDesk " + name, "app", "vaultdesk", "vm", name }, pass) != null; }
+void keyring_clear (string name) { secret_tool ({ "clear", "app", "vaultdesk", "vm", name }, null); }
+
+void field (Gtk.Box box, string label, Gtk.Widget input) {
+    var l = new Gtk.Label (label);
+    l.xalign = 0;
+    l.margin_top = 8;
+    l.get_style_context ().add_class ("section");
+    box.add (l);
+    box.add (input);
+}
+
+Gtk.Label muted (string text) {
+    var l = new Gtk.Label (text);
+    l.xalign = 0;
+    l.wrap = true;
+    l.max_width_chars = 48;
+    l.get_style_context ().add_class ("dim-label");
+    return l;
+}
+
 void pactl_apply (bool on, int volume, HashTable<string, int>? fresh = null) {
     try {
         string output;
@@ -151,7 +198,9 @@ void shut_down (Gtk.Window parent, string name) {
 class Viewer : Gtk.Window {
     Spice.Session session = new Spice.Session ();
     Gtk.Box body = new Gtk.Box (Gtk.Orientation.VERTICAL, 0);
-    Gtk.Box bar = new Gtk.Box (Gtk.Orientation.HORIZONTAL, 4);
+    Gtk.HeaderBar bar = new Gtk.HeaderBar ();
+    Spice.MainChannel? link = null;
+    uint pending = 0;
     bool full = false;
     bool pinned = false;
     Gtk.Revealer? exit_bar = null;
@@ -172,16 +221,17 @@ class Viewer : Gtk.Window {
         back.clicked.connect (() => destroy ());
         var info = new Gtk.Label ("Running");
         info.get_style_context ().add_class ("dim-label");
-        bar.margin = 4;
-        bar.pack_start (back, false, false);
-        bar.pack_start (heading_label (name), false, false);
-        bar.pack_start (info, false, false, 6);
-        bar.pack_end (pause, false, false);
-        bar.pack_end (off, false, false);
-        bar.reorder_child (off, 0);
-        bar.pack_end (fs, false, false);
-        bar.reorder_child (fs, 0);
-        body.pack_start (bar, false, false);
+        var menu = tool ("view-list-symbolic", "Controls");
+        bar.show_close_button = true;
+        bar.set_custom_title (new Gtk.Label (""));
+        bar.pack_start (menu);
+        bar.pack_start (back);
+        bar.pack_start (heading_label (name));
+        bar.pack_start (info);
+        bar.pack_end (fs);
+        bar.pack_end (off);
+        bar.pack_end (pause);
+        set_titlebar (bar);
         var stage = new Gtk.Overlay ();
         var screen = new Gtk.Box (Gtk.Orientation.VERTICAL, 0);
         stage.add (screen);
@@ -229,9 +279,6 @@ class Viewer : Gtk.Window {
         stage.add_overlay (slide);
         body.pack_start (stage, true, true);
         add (body);
-        var menu = tool ("view-list-symbolic", "Controls");
-        bar.pack_start (menu, false, false);
-        bar.reorder_child (menu, 0);
         var pidfile = call (this, { "sock", name }).strip ().replace (".spice", ".pid");
         uint64 last = 0;
         var stats = Timeout.add_seconds (2, () => {
@@ -286,10 +333,16 @@ class Viewer : Gtk.Window {
         session.uri = "spice+unix://" + call (this, { "sock", name }).strip ();
         // Copy and paste both ways; the guest needs spice-vdagent running.
         Spice.GtkSession.get (session).auto_clipboard = true;
+        destroy.connect (() => { if (pending != 0) Source.remove (pending); pending = 0; });
         session.channel_new.connect ((channel) => {
+            if (channel is Spice.MainChannel) {
+                link = (Spice.MainChannel) channel;
+                link.notify["agent-connected"].connect (() => refit ());
+            }
             if (channel is Spice.DisplayChannel) {
                 var display = new Spice.Display (session, channel.channel_id);
-                display.resize_guest = true;
+                display.resize_guest = false;
+                display.size_allocate.connect ((a) => refit ());
                 display.scaling = true;
                 screen.pack_start (display, true, true);
                 view = display;
@@ -309,6 +362,22 @@ class Viewer : Gtk.Window {
         session.connect ();
         destroy.connect (() => session.disconnect ());
         show_all ();
+    }
+
+    // Never ask the guest for less than a usable desktop; small windows show it scaled down.
+    void refit () {
+        if (pending != 0) Source.remove (pending);
+        pending = Timeout.add (200, () => {
+            pending = 0;
+            if (view == null || link == null || !link.agent_connected) return false;
+            double w = view.get_allocated_width (), h = view.get_allocated_height ();
+            if (w < 64 || h < 64) return false;
+            var k = double.max (1, double.max (1280 / w, 720 / h));
+            link.update_display_enabled (0, true, false);
+            link.update_display (0, 0, 0, ((int) (w * k)) / 8 * 8, ((int) (h * k)) / 8 * 8, true);
+            link.send_monitor_config ();
+            return false;
+        });
     }
 
     void toggle_full () {
@@ -336,20 +405,30 @@ class Home : Gtk.ApplicationWindow {
 
     public Home (Gtk.Application app) {
         Object (application: app);
-        set_default_size (860, 480);
+        set_default_size (960, 640);
         title = "VaultDesk";
         var header = new Gtk.HeaderBar ();
         header.show_close_button = true;
         header.set_custom_title (new Gtk.Label (""));
-        header.pack_start (heading_label ("VaultDesk"));
-        var plus = tool ("plus", "New machine");
+        back_button = tool ("back", "Back to machines");
+        back_button.get_child ().show ();
+        back_button.no_show_all = true;
+        back_button.clicked.connect (go_home);
+        header.pack_start (back_button);
+        var logo = new Gtk.Image.from_icon_name ("vaultdesk", Gtk.IconSize.LARGE_TOOLBAR);
+        logo.pixel_size = 22;
+        header.pack_start (logo);
+        page_title.set_markup ("<b>VaultDesk</b>");
+        header.pack_start (page_title);
+        plus = tool ("plus", "New machine");
         plus.clicked.connect (new_machine);
-        var search = new Gtk.SearchEntry ();
         search.placeholder_text = "Search";
         search.search_changed.connect (() => list.set_filter_func ((r) => r.get_child ().name.contains (search.text)));
         header.pack_end (plus);
         header.pack_end (search);
         set_titlebar (header);
+        list.margin = 16;
+        list.valign = Gtk.Align.START;
         list.selection_mode = Gtk.SelectionMode.NONE;
         list.set_placeholder (make_placeholder ());
         var scroll = new Gtk.ScrolledWindow (null, null);
@@ -387,7 +466,8 @@ class Home : Gtk.ApplicationWindow {
         main_area.pack_start (footer, false, false);
         page.pack_start (rail, false, false);
         page.pack_start (main_area, true, true);
-        add (page);
+        pages.add_named (page, "home");
+        add (pages);
         refresh ();
         var timer = Timeout.add_seconds (3, () => { refresh (); return true; });
         destroy.connect (() => Source.remove (timer));
@@ -442,9 +522,9 @@ class Home : Gtk.ApplicationWindow {
         box.pack_start (status_text, false, false);
         if (state == "off") {
             var play = tool ("media-playback-start-symbolic", "Start");
-            play.clicked.connect (() => start (name));
+            play.clicked.connect (() => start (name, play));
             var del = tool ("user-trash-symbolic", "Delete");
-            del.clicked.connect (() => remove_machine (name));
+            del.clicked.connect (() => remove_machine (name, del));
             box.pack_start (play, false, false);
             box.pack_start (del, false, false);
         } else {
@@ -467,12 +547,56 @@ class Home : Gtk.ApplicationWindow {
         return box;
     }
 
+    Gtk.Stack pages = new Gtk.Stack ();
+    Gtk.Button back_button;
+    Gtk.Button plus;
+    Gtk.SearchEntry search = new Gtk.SearchEntry ();
+    Gtk.Label page_title = new Gtk.Label (null);
+
+    // Full pages rather than small dialogs, which tiling desktops cannot move or size well.
+    void open_page (string heading, Gtk.Box body, Gtk.Button? action) {
+        var old = pages.get_child_by_name ("form");
+        if (old != null) old.destroy ();
+        body.get_style_context ().add_class ("card");
+        body.width_request = 420;
+        body.halign = Gtk.Align.CENTER;
+        body.valign = Gtk.Align.START;
+        body.margin = 24;
+        if (action != null) { action.margin_top = 14; body.add (action); }
+        var scroll = new Gtk.ScrolledWindow (null, null);
+        scroll.add (body);
+        scroll.show_all ();
+        pages.add_named (scroll, "form");
+        pages.visible_child = scroll;
+        page_title.set_markup ("<b>" + Markup.escape_text (heading) + "</b>");
+        back_button.show ();
+        plus.hide ();
+        search.hide ();
+    }
+
+    void go_home () {
+        pages.visible_child_name = "home";
+        page_title.set_markup ("<b>VaultDesk</b>");
+        back_button.hide ();
+        plus.show ();
+        search.show ();
+        shown = "?";
+        refresh ();
+    }
+
+    bool verify (string name, string pass) {
+        try {
+            var p = spawn ({ "check", name });
+            string output, errors;
+            p.communicate_utf8 (pass, null, out output, out errors);
+            if (p.get_successful ()) return true;
+            show_error (this, errors);
+        } catch (Error e) { show_error (this, e.message); }
+        return false;
+    }
+
     void settings (string name, string cpu, string mem, string net, string fwd) {
-        var d = new Gtk.Dialog.with_buttons (name + " settings", this, Gtk.DialogFlags.MODAL, "Cancel", Gtk.ResponseType.CANCEL, "Save", Gtk.ResponseType.OK);
-        var g = new Gtk.Grid ();
-        g.margin = 12;
-        g.row_spacing = 6;
-        g.column_spacing = 12;
+        var box = new Gtk.Box (Gtk.Orientation.VERTICAL, 4);
         var cpus = new Gtk.SpinButton.with_range (1, 64, 1);
         var ram = new Gtk.SpinButton.with_range (512, 262144, 512);
         cpus.value = int.parse (cpu);
@@ -480,36 +604,46 @@ class Home : Gtk.ApplicationWindow {
         var network = net_box (net);
         var port = new Gtk.Entry ();
         port.text = fwd;
-        port.placeholder_text = "2222:22";
-        string[] labels = { "CPU cores", "Memory (MB)", "Network", "Forward port" };
-        Gtk.Widget[] fields = { cpus, ram, network, port };
-        for (int i = 0; i < 4; i++) { g.attach (new Gtk.Label (labels[i]), 0, i); g.attach (fields[i], 1, i); }
-        g.attach (new Gtk.Label ("Changes apply at the next start."), 0, 4, 2, 1);
-        d.get_content_area ().add (g);
-        d.show_all ();
-        if (d.run () == Gtk.ResponseType.OK)
+        port.placeholder_text = "host:guest, e.g. 2222:22";
+        field (box, "CPU cores", cpus);
+        field (box, "Memory (MB)", ram);
+        field (box, "Network", network);
+        field (box, "Forwarded port", port);
+        var had = keyring_get (name) != null;
+        var ask = new Gtk.CheckButton.with_label ("Ask for the passphrase when starting");
+        ask.active = !had;
+        var pass = secret ();
+        pass.placeholder_text = "Passphrase, to save in your keyring";
+        pass.no_show_all = true;
+        ask.toggled.connect (() => { pass.visible = !ask.active && !had; });
+        field (box, "Security", ask);
+        box.add (pass);
+        box.add (muted ("When off, anyone using your unlocked session can start this machine."));
+        box.add (muted ("Other changes apply at the next start."));
+        var save = text_button ("Save", true);
+        save.clicked.connect (() => {
+            if (!ask.active && !had) {
+                if (!verify (name, pass.text)) return;
+                if (!keyring_set (name, pass.text)) { show_error (this, "No system keyring is available, so the passphrase was not saved."); return; }
+            }
+            if (ask.active && had) keyring_clear (name);
             call (this, { "set", name, cpus.get_value_as_int ().to_string (), ram.get_value_as_int ().to_string (), network.active_id, port.text });
-        d.destroy ();
-        shown = "?";
-        refresh ();
+            go_home ();
+        });
+        open_page (name + " settings", box, save);
     }
 
     void os_images () {
-        var d = new Gtk.Dialog.with_buttons ("OS images", this, Gtk.DialogFlags.MODAL, "Close", Gtk.ResponseType.CLOSE);
-        var box = d.get_content_area ();
-        box.border_width = 12;
-        box.spacing = 6;
-        box.add (new Gtk.Label ("Download an official installer (checksum verified):"));
+        var box = new Gtk.Box (Gtk.Orientation.VERTICAL, 8);
+        box.add (muted ("Official installers, checked against the publisher's SHA-256 list."));
         string[] distros = { "alpine", "kali", "debian", "ubuntu", "arch" };
         foreach (var item in distros) {
             var distro = item;
             var b = text_button ("Download " + distro + (distro == "alpine" ? " (smallest)" : ""));
-            b.clicked.connect (() => { d.response (Gtk.ResponseType.CLOSE); fetch (distro); });
+            b.clicked.connect (() => { go_home (); fetch (distro); });
             box.add (b);
         }
-        d.show_all ();
-        d.run ();
-        d.destroy ();
+        open_page ("OS images", box, null);
     }
 
     void fetch (string distro) {
@@ -573,22 +707,29 @@ class Home : Gtk.ApplicationWindow {
     Gtk.Entry secret () {
         var e = new Gtk.Entry ();
         e.visibility = false;
-        e.activates_default = true;
         return e;
     }
 
-    void start (string name) {
-        var d = new Gtk.Dialog.with_buttons ("Start " + name, this, Gtk.DialogFlags.MODAL, "Cancel", Gtk.ResponseType.CANCEL, "Start", Gtk.ResponseType.OK);
+    void start (string name, Gtk.Widget anchor) {
+        var saved = keyring_get (name);
+        if (saved != null) { launch (name, saved); return; }
         var entry = secret ();
         entry.placeholder_text = "Passphrase";
-        entry.margin = 12;
-        d.get_content_area ().add (entry);
-        d.set_default_response (Gtk.ResponseType.OK);
-        d.show_all ();
-        var ok = d.run () == Gtk.ResponseType.OK;
-        var pass = entry.text;
-        d.destroy ();
-        if (!ok) return;
+        var go = text_button ("Start", true);
+        var box = new Gtk.Box (Gtk.Orientation.HORIZONTAL, 6);
+        box.border_width = 8;
+        box.add (entry);
+        box.add (go);
+        var pop = new Gtk.Popover (anchor);
+        pop.add (box);
+        go.clicked.connect (() => { var pass = entry.text; pop.popdown (); launch (name, pass); });
+        entry.activate.connect (() => go.clicked ());
+        box.show_all ();
+        pop.popup ();
+        entry.grab_focus ();
+    }
+
+    void launch (string name, string pass) {
         try {
             var p = spawn ({ "start", name });
             Viewer? viewer = null;
@@ -616,21 +757,21 @@ class Home : Gtk.ApplicationWindow {
         } catch (Error e) { show_error (this, e.message); }
     }
 
-    void remove_machine (string name) {
-        var d = new Gtk.MessageDialog (this, Gtk.DialogFlags.MODAL, Gtk.MessageType.WARNING, Gtk.ButtonsType.OK_CANCEL,
-            "Delete %s and its disk? This cannot be undone.", name);
-        var ok = d.run () == Gtk.ResponseType.OK;
-        d.destroy ();
-        if (ok) call (this, { "delete", name });
-        refresh ();
+    void remove_machine (string name, Gtk.Widget anchor) {
+        var pop = new Gtk.Popover (anchor);
+        var box = new Gtk.Box (Gtk.Orientation.HORIZONTAL, 8);
+        box.border_width = 8;
+        box.add (new Gtk.Label (@"Delete $name and its disk for good?"));
+        var yes = text_button ("Delete", true);
+        yes.clicked.connect (() => { pop.popdown (); call (this, { "delete", name }); keyring_clear (name); refresh (); });
+        box.add (yes);
+        pop.add (box);
+        box.show_all ();
+        pop.popup ();
     }
 
     void new_machine () {
-        var d = new Gtk.Dialog.with_buttons ("New machine", this, Gtk.DialogFlags.MODAL, "Cancel", Gtk.ResponseType.CANCEL, "Create", Gtk.ResponseType.OK);
-        var grid = new Gtk.Grid ();
-        grid.margin = 12;
-        grid.row_spacing = 6;
-        grid.column_spacing = 12;
+        var box = new Gtk.Box (Gtk.Orientation.VERTICAL, 4);
         var name = new Gtk.Entry ();
         var disk = new Gtk.SpinButton.with_range (4, 4000, 1);
         var ram = new Gtk.SpinButton.with_range (512, 262144, 512);
@@ -643,35 +784,43 @@ class Home : Gtk.ApplicationWindow {
         if (FileUtils.test (isos, FileTest.IS_DIR)) iso.set_current_folder (isos);
         var pass = secret ();
         var again = secret ();
-        string[] labels = { "Name", "Disk size (GB)", "Memory (MB)", "CPU cores", "ISO or disk image", "Passphrase", "Repeat passphrase" };
-        Gtk.Widget[] fields = { name, disk, ram, cpus, iso, pass, again };
-        for (int i = 0; i < fields.length; i++) {
-            var l = new Gtk.Label (labels[i]);
-            l.xalign = 0;
-            grid.attach (l, 0, i);
-            grid.attach (fields[i], 1, i);
-        }
-        d.get_content_area ().add (grid);
-        d.show_all ();
-        while (d.run () == Gtk.ResponseType.OK) {
-            if (pass.text != again.text) { show_error (d, "The passphrases do not match"); continue; }
+        field (box, "Name", name);
+        field (box, "ISO or disk image", iso);
+        field (box, "Disk size (GB)", disk);
+        box.add (muted ("The disk file grows only as the machine writes data."));
+        field (box, "Memory (MB)", ram);
+        field (box, "CPU cores", cpus);
+        field (box, "Passphrase (8 characters or more)", pass);
+        field (box, "Repeat passphrase", again);
+        box.add (muted ("A lost passphrase cannot be recovered."));
+        var create = text_button ("Create machine", true);
+        create.clicked.connect (() => {
             var file = iso.get_filename ();
-            if (file == null) { show_error (d, "Choose an ISO or a disk image"); continue; }
+            if (pass.text != again.text) { show_error (this, "The passphrases do not match"); return; }
+            if (file == null) { show_error (this, "Choose an ISO or a disk image"); return; }
             try {
                 var p = spawn ({ "create", name.text, disk.get_value_as_int ().to_string (), ram.get_value_as_int ().to_string (),
                                  cpus.get_value_as_int ().to_string (), file });
-                string output, errors;
-                p.communicate_utf8 (pass.text, null, out output, out errors);
-                if (p.get_successful ()) break;
-                show_error (d, errors);
-            } catch (Error e) { show_error (d, e.message); }
-        }
-        d.destroy ();
-        refresh ();
+                create.sensitive = false;
+                create.label = "Creating...";
+                p.communicate_utf8_async.begin (pass.text, null, (o, res) => {
+                    try {
+                        string output, errors;
+                        p.communicate_utf8_async.end (res, out output, out errors);
+                        if (p.get_successful ()) { go_home (); return; }
+                        show_error (this, errors);
+                        create.sensitive = true;
+                        create.label = "Create machine";
+                    } catch (Error e) { show_error (this, e.message); }
+                });
+            } catch (Error e) { show_error (this, e.message); }
+        });
+        open_page ("New machine", box, create);
     }
 }
 
 int main (string[] args) {
+    Environment.unset_variable ("GTK_THEME");
     engine = Environment.get_variable ("VAULTDESK_ENGINE") ?? "vaultdesk-engine";
     if (args.length == 3 && args[1] == "--view") {
         Gtk.init (ref args);

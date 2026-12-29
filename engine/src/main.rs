@@ -315,6 +315,12 @@ fn main() {
         ["start", n] => start(n),
         ["set", n, cpus, ram, net, fwd] => set(n, num(cpus), num(ram), net, fwd),
         ["download", d] => begin(d),
+        ["check", n] => check_name(n).and_then(|_| {
+            let mut c = Command::new("qemu-io");
+            c.args(["-r", "-U", "--object", "secret,id=k,file=/dev/stdin", "-c", "quit", "--image-opts"])
+                .arg(format!("driver=qcow2,encrypt.key-secret=k,file.filename={}", esc(&home().join(n).join("disk.qcow2"))));
+            feed(c, &passphrase()?).map_err(|_| "Wrong passphrase".to_string())
+        }),
         ["share", n] => check_name(n).and_then(|_| conf(n)).map(|c| println!("{}", c.get("share").cloned().unwrap_or_default())),
         ["share", n, dir] => check_name(n).and_then(|_| {
             conf(n)?;
