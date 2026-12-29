@@ -397,10 +397,13 @@ class Home : Gtk.ApplicationWindow {
     Gtk.Label footer = new Gtk.Label ("");
 
     void note (string heading, string text) {
-        var d = new Gtk.MessageDialog (this, Gtk.DialogFlags.MODAL, Gtk.MessageType.OTHER, Gtk.ButtonsType.CLOSE, "%s", heading);
-        d.secondary_text = text;
-        d.run ();
-        d.destroy ();
+        var box = new Gtk.Box (Gtk.Orientation.VERTICAL, 8);
+        var l = new Gtk.Label (text);
+        l.xalign = 0;
+        l.wrap = true;
+        l.selectable = true;
+        box.add (l);
+        open_page (heading, box, null);
     }
 
     public Home (Gtk.Application app) {
