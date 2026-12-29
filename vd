@@ -1,0 +1,8 @@
+#!/bin/sh
+url=https://raw.githubusercontent.com/franc417/Vaultdesk/main/install.sh
+case "${1:-}" in
+  "") exec vaultdesk ;;
+  update) curl -fsSL "$url" | bash ;;
+  uninstall) curl -fsSL "$url" | bash -s -- --uninstall ;;
+  *) echo "usage: vd [update|uninstall]"; exit 1 ;;
+esac

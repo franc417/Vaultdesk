@@ -8,7 +8,7 @@ main() {
         sudo=$(command -v sudo || command -v doas) || { echo "Run as root, or install sudo or doas."; exit 1; }
     fi
     if [ "${1:-}" = "--uninstall" ]; then
-        $sudo rm -f $prefix/bin/vaultdesk $prefix/bin/vaultdesk-engine $prefix/share/applications/vaultdesk.desktop \
+        $sudo rm -f $prefix/bin/vd $prefix/bin/vaultdesk $prefix/bin/vaultdesk-engine $prefix/share/applications/vaultdesk.desktop \
             $prefix/share/icons/hicolor/scalable/apps/vaultdesk.svg
         echo "VaultDesk removed. Your machines in ~/VaultDesk were kept."; return
     fi
@@ -57,6 +57,7 @@ main() {
     (cd engine && cargo build --release)
     valac -X -O2 -X -w --pkg posix --pkg gtk+-3.0 --pkg spice-client-gtk-3.0 ui/main.vala -o vaultdesk
     $sudo install -Dm755 vaultdesk $prefix/bin/vaultdesk
+    $sudo install -Dm755 vd $prefix/bin/vd
     $sudo install -Dm755 engine/target/release/vaultdesk-engine $prefix/bin/vaultdesk-engine
     $sudo install -Dm644 data/vaultdesk.desktop $prefix/share/applications/vaultdesk.desktop
     $sudo install -Dm644 data/vaultdesk.svg $prefix/share/icons/hicolor/scalable/apps/vaultdesk.svg
@@ -66,6 +67,6 @@ main() {
     elif [ "$(id -u)" -ne 0 ] && [ ! -w /dev/kvm ]; then
         $sudo usermod -aG kvm "$USER"; echo "Added you to the kvm group. Log out and back in."
     fi
-    echo "Done. Start VaultDesk from your app menu, or run: vaultdesk"
+    echo "Done. Start VaultDesk from your app menu, or run: vd   (update later with: vd update)"
 }
 main "$@"

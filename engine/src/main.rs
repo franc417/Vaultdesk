@@ -141,9 +141,12 @@ fn start(name: &str) -> Res {
             "-audiodev", "spice,id=snd", "-device", "intel-hda", "-device", "hda-output,audiodev=snd", "-spice"])
         .arg(format!("unix=on,addr={},disable-ticketing=on", esc(&spice)))
         .arg("-qmp").arg(format!("unix:{},server=on,wait=off", esc(&mon)));
-    // Folder sharing. Must come after the virtio-serial bus above.
-    q.args(["-chardev", "spiceport,id=dav,name=org.spice-space.webdav.0",
-            "-device", "virtserialport,chardev=dav,name=org.spice-space.webdav.0"]);
+    // Absolute pointer (no mouse grab) and, if chosen, a folder the guest mounts with tag "shared".
+    q.args(["-device", "qemu-xhci", "-device", "usb-tablet"]);
+    let share = get("share");
+    if Path::new(&share).is_dir() {
+        q.arg("-virtfs").arg(format!("local,path={},mount_tag=shared,security_model=none", esc(Path::new(&share))));
+    }
     feed(q, &pass)
 }
 
@@ -157,7 +160,7 @@ fn set(name: &str, cpus: u32, ram: u32, net: &str, fwd: &str) -> Res {
     }
     let g = |k: &str| c.get(k).cloned().unwrap_or_default();
     fs::write(home().join(name).join("vm.conf"),
-        format!("cpus={cpus}\nram={ram}\ndisk={}\niso={}\nnet={net}\nfwd={fwd}\n", g("disk"), g("iso"))).map_err(err)
+        format!("cpus={cpus}\nram={ram}\ndisk={}\niso={}\nnet={net}\nfwd={fwd}\nshare={}\n", g("disk"), g("iso"), g("share"))).map_err(err)
 }
 
 fn status_file(d: &str) -> PathBuf { home().join("isos/.status").join(d) }
@@ -297,6 +300,16 @@ fn main() {
         ["start", n] => start(n),
         ["set", n, cpus, ram, net, fwd] => set(n, num(cpus), num(ram), net, fwd),
         ["download", d] => begin(d),
+        ["share", n] => check_name(n).and_then(|_| conf(n)).map(|c| println!("{}", c.get("share").cloned().unwrap_or_default())),
+        ["share", n, dir] => check_name(n).and_then(|_| {
+            conf(n)?;
+            if !dir.is_empty() && !Path::new(dir).is_dir() || dir.contains('\n') { return Err("Choose an existing folder".into()); }
+            let file = home().join(n).join("vm.conf");
+            let old = fs::read_to_string(&file).map_err(err)?;
+            let mut new: String = old.lines().filter(|l| !l.starts_with("share=")).map(|l| format!("{l}\n")).collect();
+            new.push_str(&format!("share={dir}\n"));
+            fs::write(file, new).map_err(err)
+        }),
         ["fetch", d] if DISTROS.contains(d) => fetch(d),
         ["cancel", d] => cancel(d),
         ["downloads"] => {

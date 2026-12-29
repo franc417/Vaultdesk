@@ -16,13 +16,34 @@ The script detects your distro and desktop, installs the packages, builds VaultD
 curl -fsSL https://raw.githubusercontent.com/franc417/Vaultdesk/main/install.sh | bash -s -- --uninstall
 ```
 
-## Status: version 0.4
+## Status: version 0.5
 
 **Works:** home page and running view styled after the mockups; search; create from an ISO or import a disk image; encrypted disks; start, pause, shut down, restart, force off, delete; per-machine settings; controls panel; folder sharing; NAT, isolated, offline and bridged networking; sound on/off and volume; background ISO downloads (Alpine, Kali, Debian, Ubuntu, Arch) over several connections, with progress, cancel, resume and SHA-256 check; live CPU and RAM; full screen (Ctrl+Alt+F).
 
 **Not finished:** the New machine page, dialogs, Activity and Settings do not match the mockups yet. Windows comes after Linux.
 
 **Not yet tested:** real publisher downloads (Alpine and the others), bridged networking, sound volume, file transfer through the shared folder, installing a real OS.
+
+## Update
+
+```bash
+vd update
+```
+
+`vd` opens the app. It works on the same distro families as the installer. Close VaultDesk first and reopen it afterwards.
+
+## Set up a Linux guest
+
+For a screen that follows the window, a working power button and the shared folder, run this once **inside the guest** as root (`su -`):
+
+```sh
+wget -qO- https://raw.githubusercontent.com/franc417/Vaultdesk/main/guest/setup.sh | sh
+reboot
+```
+
+Choose the folder in the controls panel, then shut down and start the machine. It appears at `/mnt/shared`. The guest can change anything inside that folder. Only the Alpine, apt, dnf and pacman paths exist, and none is tested in a real guest yet.
+
+In full screen, move the pointer to the top edge to get the exit button.
 
 ## Testing every feature with a tiny system
 
@@ -31,12 +52,10 @@ Download **alpine** in OS images and create a machine with 2 CPUs, 2048 MB and 8
 ```sh
 setup-apkrepos -c -f
 setup-desktop xfce
-apk add spice-vdagent spice-webdavd
-rc-update add spice-vdagentd
 reboot
 ```
 
-These steps are not yet tested. Sound and folder sharing may need extra setup on Alpine; Debian with a light desktop is the easier choice for those.
+Then run the guest setup above.
 
 ## Bridged networking
 
@@ -58,7 +77,7 @@ The slider changes VaultDesk's own volume through `pactl` (PipeWire or PulseAudi
 2. Press **+**. Choose a name, disk size, memory, CPUs, the ISO and a passphrase.
 3. Press play, enter the passphrase and follow the installer.
 
-Inside a Linux guest, install `spice-vdagent` so the screen follows the window size, and `spice-webdavd` to see the shared folder. Hover the controls icon to peek at the panel, click it to pin it.
+Inside a Linux guest, install `spice-vdagent` so the screen follows the window size. Hover the controls icon to peek at the panel, click it to pin it.
 
 ## Where things are kept
 

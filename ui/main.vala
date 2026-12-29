@@ -51,7 +51,7 @@ void show_error (Gtk.Window? parent, string text) {
 }
 
 string call (Gtk.Window? parent, string[] args, string? input = null) {
-    if (args[0] != "list" && args[0] != "sock" && args[0] != "downloads") {
+    if (args[0] != "list" && args[0] != "sock" && args[0] != "downloads" && !(args[0] == "share" && args.length == 2)) {
         var log = FileStream.open (Environment.get_home_dir () + "/.vaultdesk-activity", "a");
         if (log != null) log.printf ("%s  %s\n", new DateTime.now_local ().format ("%d %b %H:%M"), string.joinv (" ", args));
     }
@@ -94,7 +94,7 @@ Gtk.Image glyph (string name) {
     } catch (Error e) { return new Gtk.Image.from_icon_name (name, Gtk.IconSize.MENU); }
 }
 
-void pactl_apply (bool on, int volume) {
+void pactl_apply (bool on, int volume, HashTable<string, int>? fresh = null) {
     try {
         string output;
         new Subprocess (SubprocessFlags.STDOUT_PIPE, "pactl", "list", "sink-inputs").communicate_utf8 (null, null, out output, null);
@@ -102,6 +102,11 @@ void pactl_apply (bool on, int volume) {
         foreach (var line in output.split ("\n")) {
             if (line.has_prefix ("Sink Input #")) id = line.substring (12);
             if (line.contains (@"application.process.id = \"$((int) Posix.getpid ())\"")) {
+                if (fresh != null) {
+                    // A new stream may start muted: apply the panel state to it a few times.
+                    if (fresh.lookup (id) >= 3) continue;
+                    fresh.insert (id, fresh.lookup (id) + 1);
+                }
                 new Subprocess (SubprocessFlags.NONE, "pactl", "set-sink-input-mute", id, on ? "0" : "1");
                 new Subprocess (SubprocessFlags.NONE, "pactl", "set-sink-input-volume", id, @"$volume%");
             }
@@ -124,12 +129,33 @@ Gtk.Button tool (string name, string tip) {
     return b;
 }
 
+// Asks the guest to power off, and offers to force it if it does not answer.
+void shut_down (Gtk.Window parent, string name) {
+    call (parent, { "shutdown", name });
+    Timeout.add_seconds (20, () => {
+        var still = false;
+        foreach (var line in call (null, { "list" }).split ("\n")) {
+            var f = line.split ("\t");
+            if (f.length > 4 && f[0] == name && f[4] != "off") still = true;
+        }
+        if (still) {
+            var d = new Gtk.MessageDialog (null, Gtk.DialogFlags.MODAL, Gtk.MessageType.QUESTION, Gtk.ButtonsType.YES_NO,
+                "%s did not shut down. Force it off? Unsaved work in it is lost.", name);
+            if (d.run () == Gtk.ResponseType.YES) call (null, { "kill", name });
+            d.destroy ();
+        }
+        return false;
+    });
+}
+
 class Viewer : Gtk.Window {
     Spice.Session session = new Spice.Session ();
     Gtk.Box body = new Gtk.Box (Gtk.Orientation.VERTICAL, 0);
     Gtk.Box bar = new Gtk.Box (Gtk.Orientation.HORIZONTAL, 4);
     bool full = false;
     bool pinned = false;
+    Gtk.Revealer? exit_bar = null;
+    int misses = 0;
     Spice.Display? view = null;
 
     public Viewer (string name) {
@@ -140,7 +166,7 @@ class Viewer : Gtk.Window {
         var fs = tool ("view-fullscreen-symbolic", "Full screen (Ctrl+Alt+F)");
         bool paused = false;
         pause.clicked.connect (() => { call (this, { paused ? "resume" : "pause", name }); paused = !paused; });
-        off.clicked.connect (() => call (this, { "shutdown", name }));
+        off.clicked.connect (() => shut_down (this, name));
         fs.clicked.connect (toggle_full);
         var back = tool ("back", "Machines");
         back.clicked.connect (() => destroy ());
@@ -167,6 +193,7 @@ class Viewer : Gtk.Window {
         side.width_request = 200;
         side.get_style_context ().add_class ("panel");
         var folder = new Gtk.FileChooserButton ("Shared folder", Gtk.FileChooserAction.SELECT_FOLDER);
+        var share_on = new Gtk.CheckButton.with_label ("Share with guest");
         var cable = new Gtk.CheckButton.with_label ("Network cable connected");
         cable.active = true;
         var cad = tool ("keys", "Send Ctrl+Alt+Del");
@@ -183,7 +210,12 @@ class Viewer : Gtk.Window {
         side.add (sound);
         side.add (volume);
         side.add (heading_label ("Shared folder"));
+        side.add (share_on);
         side.add (folder);
+        var hint = new Gtk.Label ("Applies after shut down\nand start. Guest: /mnt/shared");
+        hint.xalign = 0;
+        hint.get_style_context ().add_class ("dim-label");
+        side.add (hint);
         side.add (heading_label ("Network"));
         side.add (cable);
         var actions = new Gtk.Box (Gtk.Orientation.HORIZONTAL, 4);
@@ -213,21 +245,38 @@ class Viewer : Gtk.Window {
                 last = ticks;
                 var ram = uint64.parse (f[21]) * Posix.sysconf (Posix._SC_PAGESIZE) / 1073741824.0;
                 info.label = "Running, CPU %d%%, RAM %.1f GB".printf ((int) cpu, ram);
-            } catch (Error e) { info.label = "Running"; }
+            misses = 0;
+            } catch (Error e) {
+                info.label = "Running";
+                // The machine has stopped: close instead of showing a frozen picture.
+                if (++misses > 2) destroy ();
+            }
             return true;
         });
         destroy.connect (() => Source.remove (stats));
         menu.enter_notify_event.connect (() => { if (!pinned) { side.opacity = 0.75; slide.reveal_child = true; } return false; });
         menu.clicked.connect (() => { pinned = !pinned; side.opacity = 1; slide.reveal_child = pinned; });
-        folder.file_set.connect (() => session.shared_dir = folder.get_filename ());
+        var saved = call (this, { "share", name }).strip ();
+        share_on.active = saved != "";
+        if (saved != "") folder.set_filename (saved);
+        folder.file_set.connect (() => { call (this, { "share", name, folder.get_filename () }); share_on.active = true; });
+        share_on.toggled.connect (() => call (this, { "share", name, share_on.active ? (folder.get_filename () ?? "") : "" }));
         cable.toggled.connect (() => call (this, { "cable", name, cable.active ? "on" : "off" }));
         reset.clicked.connect (() => call (this, { "reset", name }));
         kill.clicked.connect (() => call (this, { "kill", name }));
         cad.clicked.connect (() => { if (view != null) view.send_keys ({ Gdk.Key.Control_L, Gdk.Key.Alt_L, Gdk.Key.Delete }, Spice.DisplayKeyEvent.CLICK); });
-        // Share nothing until a folder is chosen (the library's default is ~/Public).
-        var nothing = Environment.get_user_runtime_dir () + "/vaultdesk/noshare";
-        DirUtils.create_with_parents (nothing, 0700);
-        session.shared_dir = nothing;
+        // Leaves full screen: move the pointer to the top edge.
+        var leave = new Gtk.Revealer ();
+        leave.halign = Gtk.Align.CENTER;
+        leave.valign = Gtk.Align.START;
+        var leave_button = text_button ("Exit full screen  (Ctrl+Alt+F)", true);
+        leave_button.clicked.connect (() => { leave.reveal_child = false; toggle_full (); });
+        leave.add (leave_button);
+        stage.add_overlay (leave);
+        exit_bar = leave;
+        var streams = new HashTable<string, int> (str_hash, str_equal);
+        var audio = Timeout.add_seconds (1, () => { pactl_apply (sound.active, (int) volume.get_value (), streams); return true; });
+        destroy.connect (() => Source.remove (audio));
         key_press_event.connect ((e) => {
             var mods = Gdk.ModifierType.CONTROL_MASK | Gdk.ModifierType.MOD1_MASK;
             if ((e.state & mods) == mods && Gdk.keyval_to_lower (e.keyval) == Gdk.Key.f) { toggle_full (); return true; }
@@ -243,6 +292,12 @@ class Viewer : Gtk.Window {
                 screen.pack_start (display, true, true);
                 view = display;
                 display.enter_notify_event.connect (() => { if (!pinned) slide.reveal_child = false; return false; });
+                // A click in the machine closes the panel and still reaches the guest.
+                display.button_press_event.connect (() => { pinned = false; slide.reveal_child = false; return false; });
+                display.motion_notify_event.connect ((e) => {
+                    if (exit_bar != null) exit_bar.reveal_child = full && e.y < (exit_bar.reveal_child ? 60 : 4);
+                    return false;
+                });
                 display.show ();
                 display.grab_focus ();
                 channel.connect ();
@@ -392,11 +447,11 @@ class Home : Gtk.ApplicationWindow {
             box.pack_start (del, false, false);
         } else {
             var open = tool ("video-display-symbolic", "Open");
-            open.clicked.connect (() => new Viewer (name));
+            open.clicked.connect (() => open_viewer (name));
             var toggle = state == "paused" ? tool ("media-playback-start-symbolic", "Resume") : tool ("media-playback-pause-symbolic", "Pause");
             toggle.clicked.connect (() => { call (this, { state == "paused" ? "resume" : "pause", name }); refresh (); });
             var off = tool ("system-shutdown-symbolic", "Shut down");
-            off.clicked.connect (() => call (this, { "shutdown", name }));
+            off.clicked.connect (() => shut_down (this, name));
             var force = tool ("process-stop-symbolic", "Force off");
             force.clicked.connect (() => { call (this, { "kill", name }); refresh (); });
             box.pack_start (open, false, false);
@@ -499,6 +554,20 @@ class Home : Gtk.ApplicationWindow {
         }
     }
 
+    // One window per machine: the SPICE server accepts a single client.
+    HashTable<string, Viewer> viewers = new HashTable<string, Viewer> (str_hash, str_equal);
+
+    Viewer open_viewer (string name) {
+        var v = viewers.lookup (name);
+        if (v == null) {
+            v = new Viewer (name);
+            v.destroy.connect (() => viewers.remove (name));
+            viewers.insert (name, v);
+        }
+        v.present ();
+        return v;
+    }
+
     Gtk.Entry secret () {
         var e = new Gtk.Entry ();
         e.visibility = false;
@@ -537,7 +606,7 @@ class Home : Gtk.ApplicationWindow {
             Timeout.add (250, () => {
                 if (ended || ++tries > 60) return false;
                 if (!FileUtils.test (sock, FileTest.EXISTS)) return true;
-                viewer = new Viewer (name);
+                viewer = open_viewer (name);
                 viewer.destroy.connect (() => viewer = null);
                 refresh ();
                 return false;
