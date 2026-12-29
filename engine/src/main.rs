@@ -1,11 +1,12 @@
 //! VaultDesk engine: encrypted qcow2 disks and QEMU control. Passphrases travel only over stdin.
 use std::io::{BufRead, BufReader, Read, Write};
-use std::os::unix::{fs::DirBuilderExt, net::UnixStream};
+use std::os::unix::{fs::{DirBuilderExt, MetadataExt}, net::UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::{collections::HashMap, env, fs, time::Duration};
 
 type Res = Result<(), String>;
+const DISTROS: [&str; 5] = ["alpine", "kali", "debian", "ubuntu", "arch"];
 fn err(e: impl std::fmt::Display) -> String { e.to_string() }
 
 fn home() -> PathBuf {
@@ -159,50 +160,117 @@ fn set(name: &str, cpus: u32, ram: u32, net: &str, fwd: &str) -> Res {
         format!("cpus={cpus}\nram={ram}\ndisk={}\niso={}\nnet={net}\nfwd={fwd}\n", g("disk"), g("iso"))).map_err(err)
 }
 
+fn status_file(d: &str) -> PathBuf { home().join("isos/.status").join(d) }
+
+/// State, bytes done, total bytes, message, worker process id.
+fn put(d: &str, state: &str, got: u64, total: u64, info: &str, pid: u32) {
+    let file = status_file(d);
+    let tmp = file.with_extension("tmp");
+    let _ = fs::create_dir_all(home().join("isos/.status"));
+    if fs::write(&tmp, format!("{state}\t{got}\t{total}\t{}\t{pid}", info.replace(['\t', '\n'], " "))).is_ok() { let _ = fs::rename(tmp, file); }
+}
+
+fn status(d: &str) -> Option<Vec<String>> {
+    let mut v: Vec<String> = fs::read_to_string(status_file(d)).ok()?.split('\t').map(String::from).collect();
+    if v.len() != 5 { return None; }
+    if (v[0] == "downloading" || v[0] == "checking") && !Path::new("/proc").join(&v[4]).exists() { v[0] = "stopped".into(); }
+    Some(v)
+}
+
+fn active(d: &str) -> bool { status(d).is_some_and(|v| v[0] == "downloading" || v[0] == "checking") }
+
+/// Starts a worker in its own session, so the download outlives the app.
+fn begin(d: &str) -> Res {
+    if !DISTROS.contains(&d) { return Err("Choose alpine, kali, debian, ubuntu or arch".into()); }
+    if active(d) { return Ok(()); }
+    let child = Command::new("setsid").arg(env::current_exe().map_err(err)?).args(["fetch", d])
+        .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map_err(err)?;
+    put(d, "downloading", 0, 0, "Starting", child.id());
+    Ok(())
+}
+
+fn cancel(d: &str) -> Res {
+    if !DISTROS.contains(&d) { return Err("Unknown download".into()); }
+    if active(d) {
+        if let Some(v) = status(d) { let _ = Command::new("kill").args(["--", &format!("-{}", v[4])]).status(); }
+    }
+    let _ = fs::remove_file(status_file(d));
+    Ok(())
+}
+
+fn output(c: &mut Command) -> Result<String, String> {
+    let o = c.output().map_err(err)?;
+    if o.status.success() { Ok(String::from_utf8_lossy(&o.stdout).into()) } else { Err(String::from_utf8_lossy(&o.stderr).into()) }
+}
+
 /// Official installer images, checked against the publisher's SHA-256 list.
-fn download(distro: &str) -> Res {
-    let (base, sums, end) = match distro {
-        "kali" => ("https://cdimage.kali.org/current/", "SHA256SUMS", "installer-amd64.iso"),
-        "debian" => ("https://cdimage.debian.org/debian-cd/current/amd64/iso-cd/", "SHA256SUMS", "-amd64-netinst.iso"),
-        "ubuntu" => ("https://releases.ubuntu.com/26.04/", "SHA256SUMS", "desktop-amd64.iso"),
-        "arch" => ("https://geo.mirror.pkgbuild.com/iso/latest/", "sha256sums.txt", "archlinux-x86_64.iso"),
-        _ => return Err("Choose kali, debian, ubuntu or arch".into()),
+fn download(distro: &str) -> Result<String, String> {
+    // The first address provides the checksum list; extra ones are additional sources.
+    let (bases, sums, pattern): (&[&str], &str, &str) = match distro {
+        "alpine" => (&["https://dl-cdn.alpinelinux.org/alpine/latest-stable/releases/x86_64/"], "latest-releases.yaml", "alpine-standard-"),
+        "kali" => (&["https://cdimage.kali.org/current/", "https://kali.download/base-images/current/"], "SHA256SUMS", "installer-amd64.iso"),
+        "debian" => (&["https://cdimage.debian.org/debian-cd/current/amd64/iso-cd/"], "SHA256SUMS", "-amd64-netinst.iso"),
+        "ubuntu" => (&["https://releases.ubuntu.com/26.04/", "https://mirrors.edge.kernel.org/ubuntu-releases/26.04/"], "SHA256SUMS", "desktop-amd64.iso"),
+        _ => (&["https://geo.mirror.pkgbuild.com/iso/latest/"], "sha256sums.txt", "archlinux-x86_64.iso"),
     };
-    let out = |c: &mut Command| -> Result<String, String> {
-        let o = c.output().map_err(err)?;
-        if o.status.success() { Ok(String::from_utf8_lossy(&o.stdout).into()) } else { Err(String::from_utf8_lossy(&o.stderr).into()) }
+    let bases: Vec<String> = match env::var("VAULTDESK_MIRROR") { Ok(m) => vec![m], Err(_) => bases.iter().map(|b| b.to_string()).collect() };
+    let list = output(Command::new("curl").args(["-fsSL", &format!("{}{sums}", bases[0])]))?;
+    let found = if distro == "alpine" {
+        let mut lines = list.lines().map(str::trim)
+            .skip_while(|l| !l.strip_prefix("file: ").is_some_and(|f| f.starts_with(pattern) && f.ends_with(".iso")));
+        let file = lines.next().and_then(|l| l.strip_prefix("file: "));
+        file.zip(lines.find_map(|l| l.strip_prefix("sha256: "))).map(|(f, h)| (h.to_string(), f.to_string()))
+    } else {
+        list.lines().filter_map(|l| l.split_once(char::is_whitespace))
+            .map(|(h, f)| (h.to_string(), f.trim().trim_start_matches('*').to_string()))
+            .find(|(_, f)| f.ends_with(pattern) && !f.contains("edu") && !f.contains("mac"))
     };
-    let base = env::var("VAULTDESK_MIRROR").unwrap_or_else(|_| base.to_string());
-    let list = out(Command::new("curl").args(["-fsSL", &format!("{base}{sums}")]))?;
-    let (hash, file) = list.lines().filter_map(|l| l.split_once(char::is_whitespace))
-        .map(|(h, f)| (h, f.trim().trim_start_matches('*')))
-        .find(|(_, f)| f.ends_with(end) && !f.contains("edu") && !f.contains("mac") && !f.contains('/'))
-        .ok_or("Image not found in the publisher's list")?;
+    let (hash, file) = found.filter(|(_, f)| !f.contains('/')).ok_or("Image not found in the publisher's list")?;
     let dir = home().join("isos");
     fs::create_dir_all(&dir).map_err(err)?;
-    let (done, part) = (dir.join(file), dir.join(format!("{file}.part")));
-    if !done.exists() {
-        let url = format!("{base}{file}");
-        let total: u64 = out(Command::new("curl").args(["-fsSLI", &url]))?.lines()
-            .filter_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:").and_then(|v| v.trim().parse().ok())).last().unwrap_or(0);
-        let mut child = Command::new("curl").args(["-fsSL", "--retry", "3", "-C", "-", "-o"]).arg(&part).arg(&url).spawn().map_err(err)?;
-        loop {
-            if let Some(status) = child.try_wait().map_err(err)? {
-                if !status.success() { return Err("Download failed. Try again to resume it.".into()); }
-                break;
-            }
-            let got = fs::metadata(&part).map(|m| m.len()).unwrap_or(0);
-            if writeln!(std::io::stdout(), "PROGRESS {got} {total}").is_err() { let _ = child.kill(); return Err("Cancelled".into()); }
-            std::thread::sleep(Duration::from_millis(400));
+    let (done, part) = (dir.join(&file), dir.join(format!("{file}.part")));
+    if done.exists() { return Ok(file); }
+    let urls: Vec<String> = bases.iter().map(|b| format!("{b}{file}")).collect();
+    let total: u64 = output(Command::new("curl").args(["-fsSLI", &urls[0]]))?.lines()
+        .filter_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:").and_then(|v| v.trim().parse().ok())).last().unwrap_or(0);
+    // Allocated blocks, not file length: parallel downloads write a file with gaps.
+    let have = || fs::metadata(&part).map(|m| m.blocks() * 512).unwrap_or(0);
+    let free: u64 = output(Command::new("df").arg("-Pk").arg(&dir))?.lines().nth(1)
+        .and_then(|l| l.split_whitespace().nth(3)).and_then(|v| v.parse().ok()).map(|k: u64| k * 1024).unwrap_or(u64::MAX);
+    if total.saturating_sub(have()) > free { return Err(format!("Not enough space: {} MB needed, {} MB free", total / 1_000_000, free / 1_000_000)); }
+    let parallel = Command::new("aria2c").arg("--version").stdout(Stdio::null()).status().is_ok_and(|s| s.success());
+    let mut c = if parallel {
+        let mut c = Command::new("aria2c");
+        c.args(["-q", "-x16", "-s16", "-k1M", "--file-allocation=none", "--continue=true", "--always-resume=false", "--auto-file-renaming=false", "--max-tries=5", "-d"])
+            .arg(&dir).arg("-o").arg(format!("{file}.part")).args(&urls);
+        c
+    } else {
+        let mut c = Command::new("curl");
+        c.args(["-fsSL", "--retry", "3", "-C", "-", "-o"]).arg(&part).arg(&urls[0]);
+        c
+    };
+    let mut child = c.spawn().map_err(err)?;
+    loop {
+        if let Some(s) = child.try_wait().map_err(err)? {
+            if !s.success() { return Err("Download failed. Start it again to resume.".into()); }
+            break;
         }
-        println!("VERIFY");
-        if !out(Command::new("sha256sum").arg(&part))?.starts_with(hash) {
-            let _ = fs::remove_file(&part);
-            return Err("Checksum does not match, download removed".into());
-        }
-        fs::rename(&part, &done).map_err(err)?;
+        put(distro, "downloading", have().min(total.max(1)), total, &file, std::process::id());
+        std::thread::sleep(Duration::from_millis(500));
     }
-    println!("{}", done.display());
+    put(distro, "checking", total, total, &file, std::process::id());
+    if !output(Command::new("sha256sum").arg(&part))?.starts_with(&hash) {
+        let _ = fs::remove_file(&part);
+        return Err("Checksum does not match, download removed".into());
+    }
+    fs::rename(&part, &done).map_err(err)?;
+    Ok(file)
+}
+
+fn fetch(d: &str) -> Res {
+    let (state, info) = match download(d) { Ok(f) => ("done", f), Err(e) => ("error", e) };
+    put(d, state, 0, 0, &info, std::process::id());
+    let _ = Command::new("notify-send").args(["VaultDesk", &format!("{d}: {state} {info}")]).status();
     Ok(())
 }
 
@@ -219,7 +287,7 @@ fn main() {
                 if let Ok(c) = conf(&n) {
                     let g = |k: &str| c.get(k).cloned().unwrap_or_default();
                     let iso = g("iso").to_lowercase();
-                    let os = ["Kali", "Debian", "Ubuntu", "Arch"].iter().find(|o| iso.rsplit('/').next().unwrap_or("").contains(&o.to_lowercase())).copied().unwrap_or("Linux");
+                    let os = ["Alpine", "Kali", "Debian", "Ubuntu", "Arch"].iter().find(|o| iso.rsplit('/').next().unwrap_or("").contains(&o.to_lowercase())).copied().unwrap_or("Linux");
                     println!("{n}\t{}\t{}\t{}\t{}\t{}\t{}\t{os}", g("cpus"), g("ram"), g("disk"), state(&n), g("net"), g("fwd"));
                 }
             }
@@ -228,7 +296,13 @@ fn main() {
         ["create", n, disk, ram, cpus, iso] => create(n, num(disk), num(ram), num(cpus), iso),
         ["start", n] => start(n),
         ["set", n, cpus, ram, net, fwd] => set(n, num(cpus), num(ram), net, fwd),
-        ["download", d] => download(d),
+        ["download", d] => begin(d),
+        ["fetch", d] if DISTROS.contains(d) => fetch(d),
+        ["cancel", d] => cancel(d),
+        ["downloads"] => {
+            for d in DISTROS { if let Some(v) = status(d) { println!("{d}\t{}", v[..4].join("\t")); } }
+            Ok(())
+        }
         ["cable", n, v] => check_name(n).and_then(|_| qmp(n, &format!("{{\"execute\":\"set_link\",\"arguments\":{{\"name\":\"n0\",\"up\":{}}}}}", *v == "on")).map(|_| ())),
         ["reset", n] => check_name(n).and_then(|_| qmp(n, "system_reset").map(|_| ())),
         ["sock", n] => check_name(n).and_then(|_| { println!("{}", run_dir()?.join(format!("{n}.spice")).display()); Ok(()) }),

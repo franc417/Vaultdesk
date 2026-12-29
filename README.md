@@ -16,13 +16,27 @@ The script detects your distro and desktop, installs the packages, builds VaultD
 curl -fsSL https://raw.githubusercontent.com/franc417/Vaultdesk/main/install.sh | bash -s -- --uninstall
 ```
 
-## Status: version 0.3
+## Status: version 0.4
 
-**Works:** home page and running view styled after the mockups; search; create from an ISO or import a disk image; encrypted disks; start, pause, shut down, restart, force off, delete; per-machine settings; controls panel; folder sharing; NAT, isolated, offline and bridged networking; sound on/off and volume; ISO downloads with a progress bar and SHA-256 check; live CPU and RAM; full screen (Ctrl+Alt+F).
+**Works:** home page and running view styled after the mockups; search; create from an ISO or import a disk image; encrypted disks; start, pause, shut down, restart, force off, delete; per-machine settings; controls panel; folder sharing; NAT, isolated, offline and bridged networking; sound on/off and volume; background ISO downloads (Alpine, Kali, Debian, Ubuntu, Arch) over several connections, with progress, cancel, resume and SHA-256 check; live CPU and RAM; full screen (Ctrl+Alt+F).
 
 **Not finished:** the New machine page, dialogs, Activity and Settings do not match the mockups yet. Windows comes after Linux.
 
-**Not yet tested:** real publisher downloads, bridged networking, sound volume, file transfer through the shared folder, installing a real OS.
+**Not yet tested:** real publisher downloads (Alpine and the others), bridged networking, sound volume, file transfer through the shared folder, installing a real OS.
+
+## Testing every feature with a tiny system
+
+Download **alpine** in OS images and create a machine with 2 CPUs, 2048 MB and 8 GB. Log in as `root`, run `setup-alpine` (install to `vda` as `sys`), reboot, then:
+
+```sh
+setup-apkrepos -c -f
+setup-desktop xfce
+apk add spice-vdagent spice-webdavd
+rc-update add spice-vdagentd
+reboot
+```
+
+These steps are not yet tested. Sound and folder sharing may need extra setup on Alpine; Debian with a light desktop is the easier choice for those.
 
 ## Bridged networking
 

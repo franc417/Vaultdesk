@@ -51,7 +51,7 @@ void show_error (Gtk.Window? parent, string text) {
 }
 
 string call (Gtk.Window? parent, string[] args, string? input = null) {
-    if (args[0] != "list" && args[0] != "sock") {
+    if (args[0] != "list" && args[0] != "sock" && args[0] != "downloads") {
         var log = FileStream.open (Environment.get_home_dir () + "/.vaultdesk-activity", "a");
         if (log != null) log.printf ("%s  %s\n", new DateTime.now_local ().format ("%d %b %H:%M"), string.joinv (" ", args));
     }
@@ -265,7 +265,9 @@ class Home : Gtk.ApplicationWindow {
     Gtk.ListBox list = new Gtk.ListBox ();
     string shown = "?";
     Gtk.Label status = new Gtk.Label ("");
-    Gtk.ProgressBar progress = new Gtk.ProgressBar ();
+    Gtk.Box downloads = new Gtk.Box (Gtk.Orientation.VERTICAL, 0);
+    HashTable<string, Gtk.ProgressBar> bars = new HashTable<string, Gtk.ProgressBar> (str_hash, str_equal);
+    HashTable<string, string> last = new HashTable<string, string> (str_hash, str_equal);
     Gtk.Label footer = new Gtk.Label ("");
 
     void note (string heading, string text) {
@@ -317,14 +319,14 @@ class Home : Gtk.ApplicationWindow {
         rail.add (prefs);
         var main_area = new Gtk.Box (Gtk.Orientation.VERTICAL, 8);
                 main_area.pack_start (scroll, true, true);
-        progress.show_text = true;
-        progress.no_show_all = true;
-        progress.margin = 8;
         footer.xalign = 0;
         footer.margin = 12;
         footer.get_style_context ().add_class ("dim-label");
         main_area.pack_start (status, false, false);
-        main_area.pack_start (progress, false, false);
+        main_area.pack_start (downloads, false, false);
+        var ticker = Timeout.add_seconds (1, () => { poll (); return true; });
+        destroy.connect (() => Source.remove (ticker));
+        poll ();
         main_area.pack_start (footer, false, false);
         page.pack_start (rail, false, false);
         page.pack_start (main_area, true, true);
@@ -336,7 +338,7 @@ class Home : Gtk.ApplicationWindow {
     }
 
     Gtk.Widget make_placeholder () {
-        var l = new Gtk.Label ("No machines yet. Press + the + button to create a machine.");
+        var l = new Gtk.Label ("No machines yet. Press the + button to create one.");
         l.show ();
         return l;
     }
@@ -345,7 +347,7 @@ class Home : Gtk.ApplicationWindow {
         try {
             var fs = File.new_for_path (Environment.get_home_dir ()).query_filesystem_info ("filesystem::free");
             footer.label = (FileUtils.test ("/dev/kvm", FileTest.EXISTS) ? "KVM ready. " : "KVM missing. ")
-                + "%d GB free.".printf ((int) (fs.get_attribute_uint64 ("filesystem::free") / 1000000000));
+                + "%.1f GB free.".printf (fs.get_attribute_uint64 ("filesystem::free") / 1e9);
         } catch (Error e) {}
         var now = call (this, { "list" });
         if (now == shown) return;
@@ -441,10 +443,10 @@ class Home : Gtk.ApplicationWindow {
         box.border_width = 12;
         box.spacing = 6;
         box.add (new Gtk.Label ("Download an official installer (checksum verified):"));
-        string[] distros = { "kali", "debian", "ubuntu", "arch" };
+        string[] distros = { "alpine", "kali", "debian", "ubuntu", "arch" };
         foreach (var item in distros) {
             var distro = item;
-            var b = text_button ("Download " + distro);
+            var b = text_button ("Download " + distro + (distro == "alpine" ? " (smallest)" : ""));
             b.clicked.connect (() => { d.response (Gtk.ResponseType.CLOSE); fetch (distro); });
             box.add (b);
         }
@@ -453,40 +455,48 @@ class Home : Gtk.ApplicationWindow {
         d.destroy ();
     }
 
-    async void follow (Subprocess p, string distro) {
-        progress.fraction = 0;
-        progress.text = @"Starting $distro download";
-        progress.show ();
-        try {
-            var lines = new DataInputStream (p.get_stdout_pipe ());
-            string? line;
-            string saved = "";
-            while ((line = yield lines.read_line_async ()) != null) {
-                var w = line.split (" ");
-                if (w.length == 3 && w[0] == "PROGRESS") {
-                    var got = double.parse (w[1]);
-                    var total = double.parse (w[2]);
-                    if (total > 0) progress.fraction = got / total; else progress.pulse ();
-                    progress.text = "Downloading %s: %.0f%% (%.2f of %.2f GB)".printf (distro, progress.fraction * 100, got / 1e9, total / 1e9);
-                } else if (line == "VERIFY") progress.text = "Checking " + distro;
-                else saved = line;
-            }
-            yield p.wait_async ();
-            progress.hide ();
-            if (p.get_successful ()) status.label = "Saved " + saved;
-            else {
-                var errors = new DataInputStream (p.get_stderr_pipe ());
-                show_error (this, (yield errors.read_line_async ()) ?? "Download failed");
-            }
-        } catch (Error e) { show_error (this, e.message); }
+    void fetch (string distro) {
+        call (this, { "download", distro });
+        poll ();
     }
 
-    void fetch (string distro) {
-        try {
-            var p = spawn ({ "download", distro });
-            status.label = "";
-            follow.begin (p, distro);
-        } catch (Error e) { show_error (this, e.message); }
+    void poll () {
+        var seen = new GenericSet<string> (str_hash, str_equal);
+        foreach (var line in call (this, { "downloads" }).split ("\n")) {
+            var f = line.split ("\t");
+            if (f.length != 5) continue;
+            var d = f[0];
+            seen.add (d);
+            if (!bars.contains (d)) {
+                var box = new Gtk.Box (Gtk.Orientation.HORIZONTAL, 6);
+                box.margin = 6;
+                var bar = new Gtk.ProgressBar ();
+                bar.show_text = true;
+                var stop = tool ("process-stop-symbolic", "Cancel or dismiss");
+                stop.clicked.connect (() => { call (this, { "cancel", d }); poll (); });
+                box.pack_start (bar, true, true);
+                box.pack_start (stop, false, false);
+                downloads.add (box);
+                box.show_all ();
+                bars.insert (d, bar);
+            }
+            var bar = bars.lookup (d);
+            var got = double.parse (f[2]);
+            var total = double.parse (f[3]);
+            var speed = last.contains (d) ? double.max (0, got - double.parse (last.lookup (d))) / 1e6 : 0;
+            last.insert (d, f[2]);
+            bar.fraction = f[1] == "done" ? 1 : total > 0 ? got / total : 0;
+            if (f[1] == "downloading")
+                bar.text = "%s: %.0f%% of %.2f GB, %.1f MB/s".printf (d, bar.fraction * 100, total / 1e9, speed);
+            else
+                bar.text = @"$d: $(f[1]) $(f[4])";
+        }
+        foreach (var d in bars.get_keys ()) {
+            if (seen.contains (d)) continue;
+            bars.lookup (d).parent.destroy ();
+            last.remove (d);
+            bars.remove (d);
+        }
     }
 
     Gtk.Entry secret () {

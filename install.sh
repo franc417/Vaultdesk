@@ -20,24 +20,24 @@ main() {
     if command -v apt-get >/dev/null; then
         $sudo apt-get update
         pkgs=(git cargo valac gcc pkg-config libgtk-3-dev libspice-client-gtk-3.0-dev qemu-system-x86 qemu-utils
-              qemu-system-gui adwaita-icon-theme librsvg2-common gstreamer1.0-plugins-good gstreamer1.0-pulseaudio pulseaudio-utils)
+              qemu-system-gui adwaita-icon-theme librsvg2-common gstreamer1.0-plugins-good gstreamer1.0-pulseaudio pulseaudio-utils aria2 libnotify-bin)
         if apt-cache show qemu-system-modules-spice >/dev/null 2>&1; then pkgs+=(qemu-system-modules-spice); fi
         $sudo apt-get install -y "${pkgs[@]}"; theme=breeze-gtk-theme
         [[ $desktop != *KDE* ]] || $sudo apt-get install -y $theme || true
     elif command -v dnf >/dev/null; then
         pkgs=(git vala gcc pkgconf-pkg-config gtk3-devel spice-gtk3-devel spice-gtk3-vala qemu-kvm qemu-img
-              qemu-ui-spice-core qemu-char-spice qemu-audio-spice qemu-device-display-virtio-vga adwaita-icon-theme pulseaudio-utils)
+              qemu-ui-spice-core qemu-char-spice qemu-audio-spice qemu-device-display-virtio-vga adwaita-icon-theme pulseaudio-utils aria2 libnotify)
         command -v cargo >/dev/null || pkgs+=(cargo)
         $sudo dnf install -y "${pkgs[@]}"
         [[ $desktop != *KDE* ]] || $sudo dnf install -y breeze-gtk || true
     elif command -v pacman >/dev/null; then
-        pkgs=(git vala gcc pkgconf gtk3 spice-gtk qemu-desktop adwaita-icon-theme gst-plugins-good libpulse)
+        pkgs=(git vala gcc pkgconf gtk3 spice-gtk qemu-desktop adwaita-icon-theme gst-plugins-good libpulse aria2 libnotify)
         command -v cargo >/dev/null || pkgs+=(rust)
         $sudo pacman -S --needed --noconfirm "${pkgs[@]}" || { echo "Update your system (pacman -Syu), then run this again."; exit 1; }
         [[ $desktop != *KDE* ]] || $sudo pacman -S --needed --noconfirm breeze-gtk || true
     elif command -v zypper >/dev/null; then
         pkgs=(git vala gcc pkgconf-pkg-config gtk3-devel spice-gtk-devel qemu-x86 qemu-tools qemu-ui-spice-core
-              qemu-chardev-spice qemu-audio-spice qemu-hw-display-virtio-vga adwaita-icon-theme pulseaudio-utils)
+              qemu-chardev-spice qemu-audio-spice qemu-hw-display-virtio-vga adwaita-icon-theme pulseaudio-utils aria2 libnotify-tools)
         command -v cargo >/dev/null || pkgs+=(cargo)
         $sudo zypper --non-interactive install "${pkgs[@]}"
         [[ $desktop != *KDE* ]] || $sudo zypper --non-interactive install gtk3-metatheme-breeze || true
