@@ -204,13 +204,14 @@ class Viewer : Gtk.Window {
     bool full = false;
     bool pinned = false;
     bool sharp = true;
+    bool wide = true;
     Gtk.Revealer? exit_bar = null;
     int misses = 0;
     Spice.Display? view = null;
 
     public Viewer (string name) {
         title = name;
-        set_default_size (1024, 720);
+        set_default_size (1280, 766);
         var pause = tool ("media-playback-pause-symbolic", "Pause or resume");
         var off = tool ("system-shutdown-symbolic", "Shut down");
         var fs = tool ("view-fullscreen-symbolic", "Full screen (Ctrl+Alt+F)");
@@ -262,6 +263,10 @@ class Viewer : Gtk.Window {
         sharp_box.toggled.connect (() => { sharp = sharp_box.active; refit (); });
         side.add (heading_label ("Display"));
         side.add (sharp_box);
+        var wide_box = new Gtk.CheckButton.with_label ("Keep 16:9");
+        wide_box.active = true;
+        wide_box.toggled.connect (() => { wide = wide_box.active; refit (); });
+        side.add (wide_box);
         side.add (heading_label ("Sound"));
         side.add (sound);
         side.add (volume);
@@ -380,7 +385,8 @@ class Viewer : Gtk.Window {
             if (view == null || link == null || !link.agent_connected) return false;
             double w = view.get_allocated_width (), h = view.get_allocated_height ();
             if (w < 64 || h < 64) return false;
-            var k = double.max (1, sharp ? double.max (800 / w, 500 / h) : double.max (1280 / w, 720 / h));
+            if (wide) { if (w * 9 > h * 16) w = h * 16 / 9; else h = w * 9 / 16; }
+            var k = double.max (1, sharp ? double.max (800 / w, 450 / h) : double.max (1280 / w, 720 / h));
             link.update_display_enabled (0, true, false);
             link.update_display (0, 0, 0, ((int) (w * k)) / 8 * 8, ((int) (h * k)) / 8 * 8, true);
             link.send_monitor_config ();
@@ -596,10 +602,14 @@ class Home : Gtk.ApplicationWindow {
     }
 
     bool verify (string name, string pass) {
+        return send ({ "check", name }, pass);
+    }
+
+    bool send (string[] args, string input) {
         try {
-            var p = spawn ({ "check", name });
+            var p = spawn (args);
             string output, errors;
-            p.communicate_utf8 (pass, null, out output, out errors);
+            p.communicate_utf8 (input, null, out output, out errors);
             if (p.get_successful ()) return true;
             show_error (this, errors);
         } catch (Error e) { show_error (this, e.message); }
@@ -797,6 +807,26 @@ class Home : Gtk.ApplicationWindow {
         var again = secret ();
         field (box, "Name", name);
         field (box, "ISO or disk image", iso);
+        var express = new Gtk.Box (Gtk.Orientation.VERTICAL, 4);
+        var auto = new Gtk.CheckButton.with_label ("Install by itself, with desktop and all features");
+        auto.active = true;
+        var user = new Gtk.Entry ();
+        user.placeholder_text = "small letters, e.g. mkz";
+        var upass = secret ();
+        field (express, "Automatic install (Alpine)", auto);
+        field (express, "Guest user name", user);
+        field (express, "Guest password", upass);
+        express.no_show_all = true;
+        box.add (express);
+        iso.file_set.connect (() => {
+            var picked = Path.get_basename (iso.get_filename () ?? "");
+            if (picked.has_prefix ("alpine") && picked.has_suffix (".iso")) {
+                express.no_show_all = false;
+                express.show_all ();
+                disk.value = 10;
+                ram.value = 2048;
+            } else express.hide ();
+        });
         field (box, "Disk size (GB)", disk);
         box.add (muted ("The disk file grows only as the machine writes data."));
         field (box, "Memory (MB)", ram);
@@ -809,6 +839,8 @@ class Home : Gtk.ApplicationWindow {
             var file = iso.get_filename ();
             if (pass.text != again.text) { show_error (this, "The passphrases do not match"); return; }
             if (file == null) { show_error (this, "Choose an ISO or a disk image"); return; }
+            var by_itself = express.visible && auto.active;
+            if (by_itself && (user.text == "" || upass.text == "")) { show_error (this, "Choose a guest user name and password"); return; }
             try {
                 var p = spawn ({ "create", name.text, disk.get_value_as_int ().to_string (), ram.get_value_as_int ().to_string (),
                                  cpus.get_value_as_int ().to_string (), file });
@@ -818,7 +850,14 @@ class Home : Gtk.ApplicationWindow {
                     try {
                         string output, errors;
                         p.communicate_utf8_async.end (res, out output, out errors);
-                        if (p.get_successful ()) { go_home (); return; }
+                        if (p.get_successful ()) {
+                            if (by_itself && send ({ "express", name.text, user.text }, upass.text)) {
+                                var secret_text = pass.text;
+                                go_home ();
+                                launch (name.text, secret_text);
+                            } else go_home ();
+                            return;
+                        }
                         show_error (this, errors);
                         create.sensitive = true;
                         create.label = "Create machine";

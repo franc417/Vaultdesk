@@ -16,7 +16,7 @@ The script detects your distro and desktop, installs the packages, builds VaultD
 curl -fsSL https://raw.githubusercontent.com/franc417/Vaultdesk/main/install.sh | bash -s -- --uninstall
 ```
 
-## Status: version 0.6.1
+## Status: version 0.7
 
 **Works:** home page and running view styled after the mockups; search; create from an ISO or import a disk image; encrypted disks; start, pause, shut down, restart, force off, delete; per-machine settings; controls panel; folder sharing; NAT, isolated, offline and bridged networking; sound on/off and volume; background ISO downloads (Alpine, Kali, Debian, Ubuntu, Arch) over several connections, with progress, cancel, resume and SHA-256 check; live CPU and RAM; full screen (Ctrl+Alt+F).
 
@@ -31,6 +31,12 @@ vd update
 ```
 
 `vd` opens the app. It works on the same distro families as the installer. Close VaultDesk first and reopen it afterwards.
+
+## Automatic install (Alpine)
+
+Download **alpine** in OS images, press **+**, choose that ISO, pick a guest user name and password, and create. The machine starts by itself, installs Alpine, then Xfce and all VaultDesk features, and ends at the login screen. No typing inside the guest is needed. It needs the internet and takes several minutes.
+
+The guest password is kept only as a hash, in a small install drive that is removed once Alpine is installed. **This is new and has not been run against a real Alpine ISO yet.** If it stops, keep a screenshot, and use the manual setup below.
 
 ## Set up a Linux guest
 
@@ -98,6 +104,8 @@ Open a machine's settings, turn off **Ask for the passphrase when starting**, ty
 ## Screen size
 
 With **Sharp text** on (the default, in the controls panel), the guest renders at the window's real size, so nothing is blurred. Under Xfce, the guest setup also makes text and desktop icons smaller in small windows. Turn it off to shrink a full 1280×720 desktop into the window instead: everything fits, but text is softer. After updating VaultDesk, run the guest setup again.
+
+The guest screen keeps a 16:9 shape; untick **Keep 16:9** in the controls panel to fill the window instead.
 
 ## Where things are kept
 

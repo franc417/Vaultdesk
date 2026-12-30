@@ -1,6 +1,6 @@
 //! VaultDesk engine: encrypted qcow2 disks and QEMU control. Passphrases travel only over stdin.
 use std::io::{BufRead, BufReader, Read, Write};
-use std::os::unix::{fs::{DirBuilderExt, MetadataExt}, net::UnixStream};
+use std::os::unix::{fs::{DirBuilderExt, MetadataExt, PermissionsExt}, net::UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::{collections::HashMap, env, fs, time::Duration};
@@ -130,10 +130,14 @@ fn start(name: &str) -> Res {
         eprintln!("warning: /dev/kvm is not usable, the machine will be very slow");
     }
     q.args(["-object", "secret,id=k,file=/dev/stdin", "-drive"])
-        .arg(format!("file={},if=virtio,format=qcow2,discard=unmap,encrypt.key-secret=k", esc(&disk)));
+        .arg(format!("file={},if=none,id=disk,format=qcow2,discard=unmap,encrypt.key-secret=k", esc(&disk)));
+    // bootindex: the disk first, so an empty disk falls through to the installer CD.
+    q.args(["-device", "virtio-blk-pci,drive=disk,bootindex=0"]);
     let iso = get("iso");
-    if Path::new(&iso).is_file() { q.args(["-cdrom", &iso]); }
-    // Disk first, then CD: an empty disk falls through to the installer.
+    if Path::new(&iso).is_file() {
+        q.arg("-drive").arg(format!("file={},if=none,id=cd,media=cdrom,readonly=on", esc(Path::new(&iso))));
+        q.args(["-device", "ide-cd,drive=cd,bootindex=1"]);
+    }
     let nic = match get("net").as_str() {
         "offline" => "none".to_string(),
         "bridged" => {
@@ -148,7 +152,7 @@ fn start(name: &str) -> Res {
     };
     q.args(["-nic", &nic]);
     q.arg("-pidfile").arg(run.join(format!("{name}.pid")));
-    q.args(["-boot", "order=cd", "-vga", "virtio", "-display", "none",
+    q.args(["-vga", "virtio", "-display", "none",
             "-device", "virtio-serial-pci", "-chardev", "spicevmc,id=agent,name=vdagent",
             "-device", "virtserialport,chardev=agent,name=com.redhat.spice.0",
             "-audiodev", "spice,id=snd", "-device", "intel-hda", "-device", "hda-output,audiodev=snd", "-spice"])
@@ -156,6 +160,14 @@ fn start(name: &str) -> Res {
         .arg("-qmp").arg(format!("unix:{},server=on,wait=off", esc(&mon)));
     // Absolute pointer (no mouse grab) and, if chosen, a folder the guest mounts with tag "shared".
     q.args(["-device", "qemu-xhci", "-device", "usb-tablet"]);
+    // Express install: a read-only USB drive with the unattended setup, until the guest reports success.
+    let (seed, log) = (home().join(name).join("seed"), home().join(name).join("install.log"));
+    if fs::read(&log).is_ok_and(|l| String::from_utf8_lossy(&l).contains("VD-INSTALLED")) { let _ = fs::remove_dir_all(&seed); }
+    if seed.is_dir() {
+        q.arg("-drive").arg(format!("file=fat:{},format=raw,if=none,id=seed,readonly=on", esc(&seed)));
+        q.args(["-device", "usb-storage,drive=seed"]);
+        q.arg("-serial").arg(format!("file:{}", log.display()));
+    }
     q.arg("-chardev").arg(format!("socket,id=qga,path={},server=on,wait=off", esc(&run.join(format!("{name}.qga")))));
     q.args(["-device", "virtserialport,chardev=qga,name=org.qemu.guest_agent.0"]);
     let share = get("share");
@@ -292,6 +304,47 @@ fn fetch(d: &str) -> Res {
     Ok(())
 }
 
+/// Unattended Alpine install: an overlay the live CD applies by itself.
+fn express(name: &str, user: &str) -> Res {
+    check_name(name)?;
+    conf(name)?;
+    if user == "root" || user.len() > 30 || !user.starts_with(|c: char| c.is_ascii_lowercase())
+        || !user.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_') {
+        return Err("Guest user name: small letters, numbers, - or _, starting with a letter".into());
+    }
+    let pass = passphrase()?;
+    if pass.is_empty() { return Err("Choose a password for the guest".into()); }
+    let mut child = Command::new("openssl").args(["passwd", "-6", "-stdin"])
+        .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().map_err(err)?;
+    child.stdin.take().ok_or("no stdin")?.write_all(pass.as_bytes()).map_err(err)?;
+    let out = child.wait_with_output().map_err(err)?;
+    let hash = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if !out.status.success() || !hash.starts_with("$6$") { return Err("Could not hash the password with openssl".into()); }
+    let dir = home().join(name);
+    let (tree, seed) = (dir.join("ovl"), dir.join("seed"));
+    let put = |path: &str, text: &str| -> Res {
+        let p = tree.join(path);
+        fs::create_dir_all(p.parent().ok_or("bad path")?).map_err(err)?;
+        fs::write(p, text).map_err(err)
+    };
+    let install = include_str!("../../guest/express/install.sh")
+        .replace("@USER@", user).replace("@HOST@", &name.replace('_', "-")).replace("@HASH@", &hash);
+    put("etc/.default_boot_services", "")?;
+    put("etc/vd-setup.sh", include_str!("../../guest/setup.sh"))?;
+    put("etc/vd-first.sh", include_str!("../../guest/express/first-boot.sh"))?;
+    put("etc/vd-express.sh", &install)?;
+    put("etc/local.d/vd-express.start", "#!/bin/sh\nsetsid sh /etc/vd-express.sh </dev/null >/dev/tty1 2>&1 &\n")?;
+    fs::set_permissions(tree.join("etc/local.d/vd-express.start"), fs::Permissions::from_mode(0o755)).map_err(err)?;
+    fs::create_dir_all(tree.join("etc/runlevels/default")).map_err(err)?;
+    std::os::unix::fs::symlink("/etc/init.d/local", tree.join("etc/runlevels/default/local")).map_err(err)?;
+    fs::create_dir_all(&seed).map_err(err)?;
+    // Root ownership and normal modes inside the guest, whatever they are here.
+    let ok = Command::new("tar").args(["--owner=0", "--group=0", "--numeric-owner", "--mode=u+w,a+rX", "-C"]).arg(&tree)
+        .arg("-czf").arg(seed.join("vd.apkovl.tar.gz")).arg("etc").status().map_err(err)?.success();
+    let _ = fs::remove_dir_all(&tree);
+    if ok { Ok(()) } else { Err("Could not build the install overlay".into()) }
+}
+
 fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
     let a: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -321,6 +374,7 @@ fn main() {
                 .arg(format!("driver=qcow2,encrypt.key-secret=k,file.filename={}", esc(&home().join(n).join("disk.qcow2"))));
             feed(c, &passphrase()?).map_err(|_| "Wrong passphrase".to_string())
         }),
+        ["express", n, user] => express(n, user),
         ["share", n] => check_name(n).and_then(|_| conf(n)).map(|c| println!("{}", c.get("share").cloned().unwrap_or_default())),
         ["share", n, dir] => check_name(n).and_then(|_| {
             conf(n)?;

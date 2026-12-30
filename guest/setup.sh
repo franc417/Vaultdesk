@@ -5,8 +5,8 @@ set -e
 if command -v apk >/dev/null; then
     sed -i '/community/s/^#//' /etc/apk/repositories; apk update
     apk add spice-vdagent xrandr acpid qemu-guest-agent
-    rc-update add qemu-guest-agent default
-    rc-update add spice-vdagentd default; rc-update add acpid default
+    rc-update add qemu-guest-agent default || true
+    rc-update add spice-vdagentd default || true; rc-update add acpid default || true
     rc-service spice-vdagentd start || true; rc-service acpid start || true
     for m in 9p 9pnet_virtio; do grep -qx $m /etc/modules || echo $m >> /etc/modules; done
     rc-update add netmount default || true
