@@ -16,7 +16,7 @@ The script detects your distro and desktop, installs the packages, builds VaultD
 curl -fsSL https://raw.githubusercontent.com/franc417/Vaultdesk/main/install.sh | bash -s -- --uninstall
 ```
 
-## Status: version 0.6
+## Status: version 0.6.1
 
 **Works:** home page and running view styled after the mockups; search; create from an ISO or import a disk image; encrypted disks; start, pause, shut down, restart, force off, delete; per-machine settings; controls panel; folder sharing; NAT, isolated, offline and bridged networking; sound on/off and volume; background ISO downloads (Alpine, Kali, Debian, Ubuntu, Arch) over several connections, with progress, cancel, resume and SHA-256 check; live CPU and RAM; full screen (Ctrl+Alt+F).
 
@@ -97,7 +97,7 @@ Open a machine's settings, turn off **Ask for the passphrase when starting**, ty
 
 ## Screen size
 
-The guest follows the window. It is never asked for less than 1280×720, so a small window shows a scaled-down desktop and everything stays reachable.
+With **Sharp text** on (the default, in the controls panel), the guest renders at the window's real size, so nothing is blurred. Under Xfce, the guest setup also makes text and desktop icons smaller in small windows. Turn it off to shrink a full 1280×720 desktop into the window instead: everything fits, but text is softer. After updating VaultDesk, run the guest setup again.
 
 ## Where things are kept
 

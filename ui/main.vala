@@ -203,6 +203,7 @@ class Viewer : Gtk.Window {
     uint pending = 0;
     bool full = false;
     bool pinned = false;
+    bool sharp = true;
     Gtk.Revealer? exit_bar = null;
     int misses = 0;
     Spice.Display? view = null;
@@ -256,6 +257,11 @@ class Viewer : Gtk.Window {
         volume.draw_value = false;
         sound.toggled.connect (() => pactl_apply (sound.active, (int) volume.get_value ()));
         volume.value_changed.connect (() => pactl_apply (sound.active, (int) volume.get_value ()));
+        var sharp_box = new Gtk.CheckButton.with_label ("Sharp text (actual size)");
+        sharp_box.active = true;
+        sharp_box.toggled.connect (() => { sharp = sharp_box.active; refit (); });
+        side.add (heading_label ("Display"));
+        side.add (sharp_box);
         side.add (heading_label ("Sound"));
         side.add (sound);
         side.add (volume);
@@ -344,6 +350,8 @@ class Viewer : Gtk.Window {
                 display.resize_guest = false;
                 display.size_allocate.connect ((a) => refit ());
                 display.scaling = true;
+                // Never stretch: a picture a few pixels narrower than the window stays pixel exact.
+                display.only_downscale = true;
                 screen.pack_start (display, true, true);
                 view = display;
                 display.enter_notify_event.connect (() => { if (!pinned) slide.reveal_child = false; return false; });
@@ -372,7 +380,7 @@ class Viewer : Gtk.Window {
             if (view == null || link == null || !link.agent_connected) return false;
             double w = view.get_allocated_width (), h = view.get_allocated_height ();
             if (w < 64 || h < 64) return false;
-            var k = double.max (1, double.max (1280 / w, 720 / h));
+            var k = double.max (1, sharp ? double.max (800 / w, 500 / h) : double.max (1280 / w, 720 / h));
             link.update_display_enabled (0, true, false);
             link.update_display (0, 0, 0, ((int) (w * k)) / 8 * 8, ((int) (h * k)) / 8 * 8, true);
             link.send_monitor_config ();

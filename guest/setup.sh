@@ -18,9 +18,23 @@ fi
 # Xfce and other desktops do not follow the window by themselves.
 cat > /usr/local/bin/vd-resize <<'F'
 #!/bin/sh
+# Follow the window size. In small windows Xfce draws smaller text and icons at full sharpness.
+last=
 while sleep 0.3; do
-    out=$(xrandr | awk '/ connected/{o=$1} /\+/ && !/\*/ && o {print o; exit}')
+    info=$(xrandr)
+    out=$(echo "$info" | awk '/ connected/{o=$1} /\+/ && !/\*/ && o {print o; exit}')
     [ -z "$out" ] || xrandr --output "$out" --auto
+    mode=$(echo "$info" | awk '/\*/{print $1; exit}')
+    [ -n "$mode" ] && [ "$mode" != "$last" ] || continue
+    last=$mode
+    command -v xfconf-query >/dev/null || continue
+    # Size as a percentage of a 1280x720 desktop, kept between 75 and 100.
+    p=$(( ${mode%x*} * 100 / 1280 )); q=$(( ${mode#*x} * 100 / 720 ))
+    [ "$q" -ge "$p" ] || p=$q
+    [ "$p" -le 100 ] || p=100
+    [ "$p" -ge 75 ] || p=75
+    xfconf-query -c xsettings -p /Xft/DPI -n -t int -s $(( 96 * p / 100 ))
+    xfconf-query -c xfce4-desktop -p /desktop-icons/icon-size -n -t int -s $(( 48 * p / 100 ))
 done
 F
 chmod +x /usr/local/bin/vd-resize
