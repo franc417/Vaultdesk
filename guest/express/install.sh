@@ -2,9 +2,12 @@
 # Runs on the Alpine live CD and installs to the virtual disk without questions.
 rm -f /etc/local.d/vd-express.start /etc/vd-express.sh
 [ "$(awk '$2=="/"{print $3}' /proc/mounts | tail -n 1)" = tmpfs ] || exit 0
+say() { echo "VaultDesk: $*"; echo "VaultDesk: $*" > /dev/ttyS0; }
+say "automatic install started"
+printf 'Welcome to Alpine Linux\n\n' > /etc/issue
 sleep 15
 chvt 1 2>/dev/null
-echo "VaultDesk: installing Alpine. No typing is needed."
+say "installing Alpine. No typing is needed."
 mv /etc/vd-setup.sh /etc/vd-first.sh /tmp/
 cat > /tmp/answers <<'A'
 KEYMAPOPTS="us us"
@@ -27,13 +30,14 @@ LBUOPTS="none"
 APKCACHEOPTS="none"
 A
 export ERASE_DISKS=/dev/vda
-setup-alpine -e -f /tmp/answers || { echo "VaultDesk: install failed. Force off and start again."; exit 1; }
+{ setup-alpine -e -f /tmp/answers; echo $? > /tmp/rc; } 2>&1 | tee /dev/ttyS0
+[ "$(cat /tmp/rc)" = 0 ] || { say "install failed. Force off and start again."; exit 1; }
 for p in /dev/vda?; do
     mount "$p" /mnt 2>/dev/null || continue
     [ -f /mnt/etc/alpine-release ] && break
     umount /mnt
 done
-[ -f /mnt/etc/alpine-release ] || { echo "VaultDesk: installed system not found."; exit 1; }
+[ -f /mnt/etc/alpine-release ] || { say "installed system not found"; exit 1; }
 printf 'root:%s\n@USER@:%s\n' '@HASH@' '@HASH@' | chroot /mnt chpasswd -e
 cp /tmp/vd-setup.sh /tmp/vd-first.sh /mnt/etc/
 printf '#!/bin/sh\nsetsid sh /etc/vd-first.sh </dev/null >/dev/tty1 2>&1 &\n' > /mnt/etc/local.d/vd-first.start

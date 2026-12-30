@@ -165,7 +165,7 @@ fn start(name: &str) -> Res {
     if fs::read(&log).is_ok_and(|l| String::from_utf8_lossy(&l).contains("VD-INSTALLED")) { let _ = fs::remove_dir_all(&seed); }
     if seed.is_dir() {
         q.arg("-drive").arg(format!("file=fat:{},format=raw,if=none,id=seed,readonly=on", esc(&seed)));
-        q.args(["-device", "usb-storage,drive=seed"]);
+        q.args(["-device", "virtio-blk-pci,drive=seed"]);
         q.arg("-serial").arg(format!("file:{}", log.display()));
     }
     q.arg("-chardev").arg(format!("socket,id=qga,path={},server=on,wait=off", esc(&run.join(format!("{name}.qga")))));
@@ -330,6 +330,7 @@ fn express(name: &str, user: &str) -> Res {
     let install = include_str!("../../guest/express/install.sh")
         .replace("@USER@", user).replace("@HOST@", &name.replace('_', "-")).replace("@HASH@", &hash);
     put("etc/.default_boot_services", "")?;
+    put("etc/issue", "VaultDesk is installing this machine by itself. Do not log in, just wait.\n\n")?;
     put("etc/vd-setup.sh", include_str!("../../guest/setup.sh"))?;
     put("etc/vd-first.sh", include_str!("../../guest/express/first-boot.sh"))?;
     put("etc/vd-express.sh", &install)?;
