@@ -16,7 +16,7 @@ The script detects your distro and desktop, installs the packages, builds VaultD
 curl -fsSL https://raw.githubusercontent.com/franc417/Vaultdesk/main/install.sh | bash -s -- --uninstall
 ```
 
-## Status: version 0.8
+## Status: version 0.9
 
 **Works:** home page and running view styled after the mockups; search; create from an ISO or import a disk image; encrypted disks; start, pause, shut down, restart, force off, delete; per-machine settings; controls panel; folder sharing; NAT, isolated, offline and bridged networking; sound on/off and volume; background ISO downloads (Alpine, Kali, Debian, Ubuntu, Arch) over several connections, with progress, cancel, resume and SHA-256 check; live CPU and RAM; full screen (Ctrl+Alt+F).
 
@@ -115,6 +115,19 @@ Open a machine's settings, turn off **Ask for the passphrase when starting**, ty
 With **Sharp text** on (the default, in the controls panel), the guest renders at the window's real size, so nothing is blurred. Under Xfce, the guest setup also makes text and desktop icons smaller in small windows. Turn it off to shrink a full 1280×720 desktop into the window instead: everything fits, but text is softer. After updating VaultDesk, run the guest setup again.
 
 The guest screen keeps a 16:9 shape; untick **Keep 16:9** in the controls panel to fill the window instead.
+
+## Snapshots, clone, backup and disk size
+
+Open a machine's settings (the gear). Shut the machine down first.
+
+- **Snapshots** save the disk as it is now. **Roll back** returns to it and discards newer changes. They do not save memory.
+- **Clone** copies the machine under a new name, with the same passphrase. Forwarded ports are not copied.
+- **Back up** writes one file with the still-encrypted disk and the settings. Restore it from the New machine page.
+- **Grow disk** only enlarges. Then enlarge the partition inside the guest, for example on Alpine: `apk add cloud-utils-growpart e2fsprogs-extra; growpart /dev/vda 3; resize2fs /dev/vda3`.
+
+## USB devices
+
+With the machine running, open the controls panel, press **USB devices** and tick one. Your system may ask for your password. The device leaves your laptop while the guest has it, so do not tick a drive that is in use.
 
 ## Where things are kept
 

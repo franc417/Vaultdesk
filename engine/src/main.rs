@@ -160,6 +160,10 @@ fn start(name: &str) -> Res {
         .arg("-qmp").arg(format!("unix:{},server=on,wait=off", esc(&mon)));
     // Absolute pointer (no mouse grab) and, if chosen, a folder the guest mounts with tag "shared".
     q.args(["-device", "qemu-xhci", "-device", "usb-tablet"]);
+    for i in 0..3 {
+        q.arg("-chardev").arg(format!("spicevmc,id=usb{i},name=usbredir"));
+        q.args(["-device", &format!("usb-redir,chardev=usb{i}")]);
+    }
     // Automatic install: answers stay attached until the guest reports success.
     let (auto, log) = (home().join(name).join("auto"), home().join(name).join("install.log"));
     let done = |l: &Path| fs::read(l).is_ok_and(|b| String::from_utf8_lossy(&b).contains("VD-INSTALLED"));
@@ -418,6 +422,134 @@ fn express(name: &str, user: &str, desktop: &str, flags: &str) -> Res {
     Ok(())
 }
 
+/// The machine's folder, for work that needs it shut down.
+fn off(name: &str) -> Result<PathBuf, String> {
+    check_name(name)?;
+    conf(name)?;
+    if state(name) != "off" { return Err("Shut the machine down first".into()); }
+    Ok(home().join(name))
+}
+
+fn set_conf(dir: &Path, key: &str, value: &str) -> Res {
+    let file = dir.join("vm.conf");
+    let old = fs::read_to_string(&file).map_err(err)?;
+    let mut new: String = old.lines().filter(|l| l.split_once('=').map(|p| p.0) != Some(key)).map(|l| format!("{l}\n")).collect();
+    new.push_str(&format!("{key}={value}\n"));
+    fs::write(file, new).map_err(err)
+}
+
+fn info(disk: &Path) -> Result<String, String> {
+    output(Command::new("qemu-img").args(["info", "-U", "-f", "qcow2"]).arg(disk))
+}
+
+/// Keeps the shown disk size in step after a resize or a rollback.
+fn record_size(dir: &Path) -> Res {
+    let text = info(&dir.join("disk.qcow2"))?;
+    let bytes = text.lines().find(|l| l.starts_with("virtual size:")).and_then(|l| l.split_once('('))
+        .and_then(|(_, r)| r.split_whitespace().next()).and_then(|b| b.parse::<u64>().ok()).ok_or("Cannot read the disk size")?;
+    set_conf(dir, "disk", &(bytes >> 30).to_string())
+}
+
+/// Runs qemu-img on the encrypted disk, with the passphrase from stdin.
+fn on_disk(dir: &Path, command: &str, before: &[&str], after: &[&str]) -> Res {
+    let mut c = Command::new("qemu-img");
+    c.arg(command).args(["--object", "secret,id=k,file=/dev/stdin"]).args(before).arg("--image-opts")
+        .arg(format!("driver=qcow2,encrypt.key-secret=k,file.filename={}", esc(&dir.join("disk.qcow2")))).args(after);
+    feed(c, &passphrase()?).map_err(|_| "That did not work. Check the passphrase and free space.".to_string())
+}
+
+fn snapshot(name: &str, action: &str, tag: &str) -> Res {
+    check_name(tag)?;
+    let dir = off(name)?;
+    let flag = match action { "create" => "-c", "revert" => "-a", _ => "-d" };
+    if action == "create" && snapshots(name)?.iter().any(|(t, _)| t == tag) { return Err("A snapshot with that name exists".into()); }
+    on_disk(&dir, "snapshot", &[flag, tag], &[])?;
+    record_size(&dir)
+}
+
+fn snapshots(name: &str) -> Result<Vec<(String, String)>, String> {
+    check_name(name)?;
+    let text = info(&home().join(name).join("disk.qcow2"))?;
+    Ok(text.lines().skip_while(|l| !l.starts_with("Snapshot list:")).skip(2)
+        .take_while(|l| l.starts_with(|c: char| c.is_ascii_digit()))
+        .filter_map(|l| {
+            let w: Vec<&str> = l.split_whitespace().collect();
+            let day = w.iter().position(|p| p.len() == 10 && p.as_bytes()[4] == b'-')?;
+            Some((w.get(1)?.to_string(), format!("{} {}", w[day], w.get(day + 1)?.get(..5)?)))
+        }).collect())
+}
+
+fn grow(name: &str, gb: u32) -> Res {
+    let dir = off(name)?;
+    if !(4..=4000).contains(&gb) { return Err("Disk 4-4000 GB".into()); }
+    on_disk(&dir, "resize", &[], &[&format!("{gb}G")])
+        .map_err(|_| "Could not grow the disk. Check the passphrase. The new size must be larger.".to_string())?;
+    record_size(&dir)
+}
+
+fn fresh(name: &str) -> Result<PathBuf, String> {
+    check_name(name)?;
+    let dir = home().join(name);
+    if dir.exists() { return Err(format!("{name} already exists")); }
+    Ok(dir)
+}
+
+/// Removes what must not follow a copy: host paths, forwarded ports and installer state.
+fn scrub(dir: &Path, keep_iso: bool) -> Res {
+    set_conf(dir, "fwd", "")?;
+    if !keep_iso { set_conf(dir, "iso", "")?; set_conf(dir, "share", "")?; }
+    Ok(())
+}
+
+fn clone(name: &str, new: &str) -> Res {
+    let from = off(name)?;
+    let to = fresh(new)?;
+    fs::DirBuilder::new().mode(0o700).create(&to).map_err(err)?;
+    let done = run(Command::new("cp").args(["--reflink=auto", "--sparse=always"]).arg(from.join("disk.qcow2")).arg(to.join("disk.qcow2")), "Copying the disk")
+        .and_then(|_| fs::copy(from.join("vm.conf"), to.join("vm.conf")).map_err(err))
+        .and_then(|_| scrub(&to, true));
+    if done.is_err() { let _ = fs::remove_dir_all(&to); }
+    done
+}
+
+/// One file holding the disk (still encrypted) and the settings.
+fn backup(name: &str, dest: &str) -> Res {
+    off(name)?;
+    let part = format!("{dest}.part");
+    let done = run(Command::new("tar").arg("-C").arg(home()).arg("-cf").arg(&part)
+        .args([format!("{name}/disk.qcow2"), format!("{name}/vm.conf")]), "Writing the backup")
+        .and_then(|_| fs::rename(&part, dest).map_err(err));
+    if done.is_err() { let _ = fs::remove_file(&part); }
+    done
+}
+
+/// Treats the file as untrusted: exactly two plain files, and a disk that points nowhere else.
+fn restore(file: &str, new: &str) -> Res {
+    let to = fresh(new)?;
+    let list = output(Command::new("tar").arg("-tf").arg(file))?;
+    let mut names: Vec<&str> = list.lines().collect();
+    names.sort();
+    let old = names.first().and_then(|n| n.strip_suffix("/disk.qcow2")).ok_or("Not a VaultDesk backup")?;
+    check_name(old)?;
+    if names != [format!("{old}/disk.qcow2"), format!("{old}/vm.conf")] { return Err("Not a VaultDesk backup".into()); }
+    let stage = home().join(".restore");
+    let _ = fs::remove_dir_all(&stage);
+    fs::DirBuilder::new().recursive(true).mode(0o700).create(&stage).map_err(err)?;
+    let done = run(Command::new("tar").arg("-C").arg(&stage).arg("-xf").arg(file), "Reading the backup").and_then(|_| {
+        let dir = stage.join(old);
+        let plain = |p: PathBuf| fs::symlink_metadata(p).is_ok_and(|m| m.is_file());
+        if !plain(dir.join("disk.qcow2")) || !plain(dir.join("vm.conf")) { return Err("Not a VaultDesk backup".into()); }
+        let text = info(&dir.join("disk.qcow2"))?;
+        if !text.contains("encrypted: yes") || text.contains("backing file") || text.contains("data file:") {
+            return Err("This disk is not a plain encrypted VaultDesk disk, so it was refused".into());
+        }
+        scrub(&dir, false)?;
+        fs::rename(&dir, &to).map_err(err)
+    });
+    let _ = fs::remove_dir_all(&stage);
+    done
+}
+
 fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
     let a: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -448,6 +580,12 @@ fn main() {
             feed(c, &passphrase()?).map_err(|_| "Wrong passphrase".to_string())
         }),
         ["express", n, user, desktop, flags] => express(n, user, desktop, flags),
+        ["snapshots", n] => snapshots(n).map(|l| l.iter().for_each(|(t, d)| println!("{t}\t{d}"))),
+        ["snapshot", action @ ("create" | "revert" | "delete"), n, tag] => snapshot(n, action, tag),
+        ["grow", n, gb] => grow(n, num(gb)),
+        ["clone", n, new] => clone(n, new),
+        ["backup", n, dest] => backup(n, dest),
+        ["restore", file, new] => restore(file, new),
         ["share", n] => check_name(n).and_then(|_| conf(n)).map(|c| println!("{}", c.get("share").cloned().unwrap_or_default())),
         ["share", n, dir] => check_name(n).and_then(|_| {
             conf(n)?;

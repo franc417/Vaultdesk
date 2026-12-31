@@ -1,6 +1,8 @@
 // VaultDesk interface. All machine work goes through vaultdesk-engine.
 string engine;
 delegate void Submit (bool by_itself);
+delegate void UsePass (string pass);
+delegate void Done ();
 
 const string CSS = """
 window { background: #f6f7f9; color: #111827; font-size: 13px; }
@@ -273,6 +275,17 @@ class Viewer : Gtk.Window {
         side.add (heading_label ("Sound"));
         side.add (sound);
         side.add (volume);
+        var usb = text_button ("USB devices");
+        usb.clicked.connect (() => {
+            var pop = new Gtk.Popover (usb);
+            var list = new Spice.UsbDeviceWidget (session, null);
+            list.border_width = 8;
+            pop.add (list);
+            list.show_all ();
+            pop.popup ();
+        });
+        side.add (heading_label ("USB"));
+        side.add (usb);
         side.add (heading_label ("Shared folder"));
         side.add (share_on);
         side.add (folder);
@@ -654,7 +667,14 @@ class Home : Gtk.ApplicationWindow {
             call (this, { "set", name, cpus.get_value_as_int ().to_string (), ram.get_value_as_int ().to_string (), network.active_id, port.text });
             go_home ();
         });
-        open_page (name + " settings", box, save);
+        box.add (save);
+        var disk_size = 0;
+        foreach (var line in call (this, { "list" }).split ("\n")) {
+            var f = line.split ("\t");
+            if (f.length > 3 && f[0] == name) disk_size = int.parse (f[3]);
+        }
+        tools (box, name, disk_size, () => { pages.visible_child_name = "home"; settings (name, cpu, mem, net, fwd); });
+        open_page (name + " settings", box, null);
     }
 
     void os_images () {
@@ -735,22 +755,100 @@ class Home : Gtk.ApplicationWindow {
     }
 
     void start (string name, Gtk.Widget anchor) {
+        ask_pass (name, anchor, "Start", (pass) => launch (name, pass));
+    }
+
+    // Uses the saved passphrase, or asks for it next to the button.
+    void ask_pass (string name, Gtk.Widget anchor, string action, owned UsePass use) {
         var saved = keyring_get (name);
-        if (saved != null) { launch (name, saved); return; }
+        if (saved != null) { use (saved); return; }
         var entry = secret ();
         entry.placeholder_text = "Passphrase";
-        var go = text_button ("Start", true);
+        var go = text_button (action, true);
         var box = new Gtk.Box (Gtk.Orientation.HORIZONTAL, 6);
         box.border_width = 8;
         box.add (entry);
         box.add (go);
         var pop = new Gtk.Popover (anchor);
         pop.add (box);
-        go.clicked.connect (() => { var pass = entry.text; pop.popdown (); launch (name, pass); });
+        go.clicked.connect (() => { var pass = entry.text; pop.popdown (); use (pass); });
         entry.activate.connect (() => go.clicked ());
         box.show_all ();
         pop.popup ();
         entry.grab_focus ();
+    }
+
+    // Long jobs run in the background so the window stays responsive.
+    void work (Gtk.Button button, string[] args, string? input, owned Done done) {
+        try {
+            var p = spawn (args);
+            var label = button.label;
+            button.sensitive = false;
+            button.label = "Working...";
+            p.communicate_utf8_async.begin (input, null, (o, res) => {
+                try {
+                    string output, errors;
+                    p.communicate_utf8_async.end (res, out output, out errors);
+                    button.sensitive = true;
+                    button.label = label;
+                    if (p.get_successful ()) done (); else show_error (this, errors);
+                } catch (Error e) { show_error (this, e.message); }
+            });
+        } catch (Error e) { show_error (this, e.message); }
+    }
+
+    // Snapshots, disk size, clone and backup, below a machine's settings.
+    void tools (Gtk.Box box, string name, int size, owned Done reload) {
+        var later = (owned) reload;
+        var tag = new Gtk.Entry ();
+        tag.placeholder_text = "Snapshot name, e.g. clean-install";
+        var take = text_button ("Take snapshot");
+        take.clicked.connect (() => ask_pass (name, take, "Take", (pass) => work (take, { "snapshot", "create", name, tag.text }, pass, () => later ())));
+        field (box, "Snapshots (shut the machine down first)", tag);
+        box.add (take);
+        foreach (var line in call (this, { "snapshots", name }).split ("\n")) {
+            var f = line.split ("\t");
+            if (f.length != 2) continue;
+            var id = f[0];
+            var row = new Gtk.Box (Gtk.Orientation.HORIZONTAL, 6);
+            row.pack_start (muted (id + "   " + f[1]), true, true);
+            var back = text_button ("Roll back");
+            var drop = tool ("user-trash-symbolic", "Delete snapshot");
+            back.clicked.connect (() => ask_pass (name, back, "Roll back and lose newer changes", (pass) => work (back, { "snapshot", "revert", name, id }, pass, () => later ())));
+            drop.clicked.connect (() => ask_pass (name, drop, "Delete snapshot", (pass) => work (drop, { "snapshot", "delete", name, id }, pass, () => later ())));
+            row.pack_start (back, false, false);
+            row.pack_start (drop, false, false);
+            box.add (row);
+        }
+        var bigger = new Gtk.SpinButton.with_range (double.max (4, size + 1), 4000, 1);
+        var grow = text_button ("Grow disk");
+        grow.clicked.connect (() => ask_pass (name, grow, "Grow", (pass) => work (grow, { "grow", name, bigger.get_value_as_int ().to_string () }, pass, () => later ())));
+        field (box, size > 0 ? @"Disk: $size GB now. New size (GB)" : "Disk: new size (GB)", bigger);
+        box.add (grow);
+        box.add (muted ("Then enlarge the partition inside the guest. A disk cannot be shrunk."));
+        var copy = new Gtk.Entry ();
+        copy.placeholder_text = name + "-copy";
+        var clone = text_button ("Clone");
+        clone.clicked.connect (() => work (clone, { "clone", name, copy.text == "" ? name + "-copy" : copy.text }, null, () => go_home ()));
+        field (box, "Clone", copy);
+        box.add (clone);
+        var save = text_button ("Back up to a file...");
+        save.clicked.connect (() => {
+            var chooser = new Gtk.FileChooserNative ("Back up " + name, this, Gtk.FileChooserAction.SAVE, "Save", "Cancel");
+            chooser.set_current_name (name + ".vaultdesk");
+            chooser.do_overwrite_confirmation = true;
+            if (chooser.run () == Gtk.ResponseType.ACCEPT)
+                work (save, { "backup", name, chooser.get_filename () }, null, () => note ("Backup saved", "The disk inside is still encrypted with the same passphrase."));
+        });
+        field (box, "Backup", save);
+    }
+
+    void restore (Gtk.Button button) {
+        var chooser = new Gtk.FileChooserNative ("Restore a backup", this, Gtk.FileChooserAction.OPEN, "Restore", "Cancel");
+        if (chooser.run () != Gtk.ResponseType.ACCEPT) return;
+        var file = chooser.get_filename ();
+        var name = Path.get_basename (file).replace (".vaultdesk", "").replace (" ", "-").replace (".", "-");
+        work (button, { "restore", file, name }, null, () => go_home ());
     }
 
     void launch (string name, string pass) {
@@ -810,6 +908,9 @@ class Home : Gtk.ApplicationWindow {
         if (FileUtils.test (isos, FileTest.IS_DIR)) iso.set_current_folder (isos);
         var pass = secret ();
         var again = secret ();
+        var from_backup = text_button ("Restore from a backup file...");
+        from_backup.clicked.connect (() => restore (from_backup));
+        box.add (from_backup);
         field (box, "Name", name);
         field (box, "ISO or disk image", iso);
         field (box, "Disk size (GB)", disk);
