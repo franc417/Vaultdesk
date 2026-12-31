@@ -1,5 +1,6 @@
 // VaultDesk interface. All machine work goes through vaultdesk-engine.
 string engine;
+delegate void Submit (bool by_itself);
 
 const string CSS = """
 window { background: #f6f7f9; color: #111827; font-size: 13px; }
@@ -124,6 +125,8 @@ bool keyring_set (string name, string pass) { return secret_tool ({ "store", "--
 void keyring_clear (string name) { secret_tool ({ "clear", "app", "vaultdesk", "vm", name }, null); }
 
 void field (Gtk.Box box, string label, Gtk.Widget input) {
+    if (input is Gtk.SpinButton || input is Gtk.ComboBox)
+        input.scroll_event.connect (() => { Signal.stop_emission_by_name (input, "scroll-event"); return false; });
     var l = new Gtk.Label (label);
     l.xalign = 0;
     l.margin_top = 8;
@@ -762,6 +765,8 @@ class Home : Gtk.ApplicationWindow {
                     p.communicate_utf8_async.end (res, out output, out errors);
                     if (viewer != null) viewer.destroy ();
                     if (!p.get_successful ()) show_error (this, errors);
+                    // The installer powered off: start the installed system.
+                    else if (output.contains ("RELAUNCH")) launch (name, pass);
                 } catch (Error e) { show_error (this, e.message); }
                 refresh ();
             });
@@ -807,65 +812,98 @@ class Home : Gtk.ApplicationWindow {
         var again = secret ();
         field (box, "Name", name);
         field (box, "ISO or disk image", iso);
-        var express = new Gtk.Box (Gtk.Orientation.VERTICAL, 4);
-        var auto = new Gtk.CheckButton.with_label ("Install by itself, with desktop and all features");
-        auto.active = true;
-        var user = new Gtk.Entry ();
-        user.placeholder_text = "small letters, e.g. mkz";
-        var upass = secret ();
-        field (express, "Automatic install (Alpine)", auto);
-        field (express, "Guest user name", user);
-        field (express, "Guest password", upass);
-        express.no_show_all = true;
-        box.add (express);
-        iso.file_set.connect (() => {
-            var picked = Path.get_basename (iso.get_filename () ?? "");
-            if (picked.has_prefix ("alpine") && picked.has_suffix (".iso")) {
-                express.no_show_all = false;
-                express.show_all ();
-                disk.value = 10;
-                ram.value = 2048;
-            } else express.hide ();
-        });
         field (box, "Disk size (GB)", disk);
         box.add (muted ("The disk file grows only as the machine writes data."));
         field (box, "Memory (MB)", ram);
         field (box, "CPU cores", cpus);
-        field (box, "Passphrase (8 characters or more)", pass);
+        field (box, "Disk passphrase (8 characters or more)", pass);
         field (box, "Repeat passphrase", again);
         box.add (muted ("A lost passphrase cannot be recovered."));
+
         var create = text_button ("Create machine", true);
-        create.clicked.connect (() => {
+        var automate = text_button ("Automate creation");
+        var buttons = new Gtk.Box (Gtk.Orientation.HORIZONTAL, 8);
+        buttons.homogeneous = true;
+        buttons.margin_top = 14;
+        buttons.add (create);
+        buttons.add (automate);
+        box.add (buttons);
+
+        // Second menu: everything the automatic install needs.
+        var more = new Gtk.Box (Gtk.Orientation.VERTICAL, 4);
+        var desktop = new Gtk.ComboBoxText ();
+        string[] ids = { "xfce", "lxqt", "mate", "gnome", "plasma", "none" };
+        string[] names = { "Xfce (light)", "LXQt (lightest)", "MATE", "GNOME", "KDE Plasma", "None (terminal only)" };
+        for (int i = 0; i < ids.length; i++) desktop.append (ids[i], names[i]);
+        desktop.active_id = "xfce";
+        var user = new Gtk.Entry ();
+        user.placeholder_text = "small letters, e.g. mkz";
+        var upass = secret ();
+        var autologin = new Gtk.CheckButton.with_label ("Log in automatically");
+        var devtools = new Gtk.CheckButton.with_label ("Developer tools (git, compilers, Python)");
+        var zone = new Gtk.CheckButton.with_label ("Use this computer's time zone");
+        zone.active = true;
+        field (more, "Desktop environment", desktop);
+        field (more, "Guest user name", user);
+        field (more, "Guest password", upass);
+        field (more, "Extras", autologin);
+        more.add (devtools);
+        more.add (zone);
+        var go = text_button ("Create and install", true);
+        go.margin_top = 10;
+        more.add (go);
+        more.no_show_all = true;
+        box.add (more);
+        automate.clicked.connect (() => {
+            more.no_show_all = false;
+            if (more.visible) more.hide (); else more.show_all ();
+        });
+        iso.file_set.connect (() => {
+            var picked = Path.get_basename (iso.get_filename () ?? "").down ();
+            if (picked.contains ("alpine")) { disk.value = 10; ram.value = 2048; }
+            else if (picked.contains ("kali")) disk.value = 40;
+        });
+        desktop.changed.connect (() => {
+            if (desktop.active_id == "gnome" || desktop.active_id == "plasma") {
+                disk.value = double.max (disk.value, 20);
+                ram.value = double.max (ram.value, 4096);
+            }
+        });
+
+        Submit submit = (by_itself) => {
             var file = iso.get_filename ();
             if (pass.text != again.text) { show_error (this, "The passphrases do not match"); return; }
             if (file == null) { show_error (this, "Choose an ISO or a disk image"); return; }
-            var by_itself = express.visible && auto.active;
             if (by_itself && (user.text == "" || upass.text == "")) { show_error (this, "Choose a guest user name and password"); return; }
+            string[] flags = {};
+            if (autologin.active) flags += "autologin";
+            if (devtools.active) flags += "dev";
+            if (zone.active) flags += "tz";
             try {
                 var p = spawn ({ "create", name.text, disk.get_value_as_int ().to_string (), ram.get_value_as_int ().to_string (),
                                  cpus.get_value_as_int ().to_string (), file });
-                create.sensitive = false;
-                create.label = "Creating...";
-                p.communicate_utf8_async.begin (pass.text, null, (o, res) => {
+                create.sensitive = go.sensitive = false;
+                var options = string.joinv (",", flags);
+                var machine = name.text, secret_text = pass.text;
+                p.communicate_utf8_async.begin (secret_text, null, (o, res) => {
                     try {
                         string output, errors;
                         p.communicate_utf8_async.end (res, out output, out errors);
                         if (p.get_successful ()) {
-                            if (by_itself && send ({ "express", name.text, user.text }, upass.text)) {
-                                var secret_text = pass.text;
-                                go_home ();
-                                launch (name.text, secret_text);
-                            } else go_home ();
+                            var ready = by_itself && send ({ "express", machine, user.text, desktop.active_id, options }, upass.text);
+                            go_home ();
+                            if (ready) launch (machine, secret_text);
                             return;
                         }
                         show_error (this, errors);
-                        create.sensitive = true;
-                        create.label = "Create machine";
+                        create.sensitive = go.sensitive = true;
                     } catch (Error e) { show_error (this, e.message); }
                 });
             } catch (Error e) { show_error (this, e.message); }
-        });
-        open_page ("New machine", box, create);
+        };
+        create.clicked.connect (() => submit (false));
+        go.clicked.connect (() => submit (true));
+        open_page ("New machine", box, null);
     }
 }
 

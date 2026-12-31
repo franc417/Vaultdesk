@@ -1,0 +1,5 @@
+#cloud-config
+runcmd:
+  - mkdir -p /run/vd
+  - mount -L CIDATA /run/vd
+  - bash /run/vd/arch.sh

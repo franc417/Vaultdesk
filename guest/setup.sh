@@ -18,6 +18,7 @@ fi
 # Xfce and other desktops do not follow the window by themselves.
 cat > /usr/local/bin/vd-resize <<'F'
 #!/bin/sh
+[ -z "$WAYLAND_DISPLAY" ] || exit 0
 # Follow the window size. In small windows Xfce draws smaller text and icons at full sharpness.
 last=
 while sleep 0.3; do

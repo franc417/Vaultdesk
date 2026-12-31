@@ -16,7 +16,7 @@ The script detects your distro and desktop, installs the packages, builds VaultD
 curl -fsSL https://raw.githubusercontent.com/franc417/Vaultdesk/main/install.sh | bash -s -- --uninstall
 ```
 
-## Status: version 0.7.1
+## Status: version 0.8
 
 **Works:** home page and running view styled after the mockups; search; create from an ISO or import a disk image; encrypted disks; start, pause, shut down, restart, force off, delete; per-machine settings; controls panel; folder sharing; NAT, isolated, offline and bridged networking; sound on/off and volume; background ISO downloads (Alpine, Kali, Debian, Ubuntu, Arch) over several connections, with progress, cancel, resume and SHA-256 check; live CPU and RAM; full screen (Ctrl+Alt+F).
 
@@ -32,11 +32,20 @@ vd update
 
 `vd` opens the app. It works on the same distro families as the installer. Close VaultDesk first and reopen it afterwards.
 
-## Automatic install (Alpine)
+## Automate creation
 
-Download **alpine** in OS images, press **+**, choose that ISO, pick a guest user name and password, and create. The machine starts by itself, installs Alpine, then Xfce and all VaultDesk features, and ends at the login screen. No typing inside the guest is needed. It needs the internet and takes several minutes.
+On the New machine page, fill in the machine, then press **Automate creation**. Pick a desktop (Xfce, LXQt, MATE, GNOME, KDE Plasma or none), a guest user and password, and extras (automatic login, developer tools, your time zone). **Create and install** does the rest, including the VaultDesk guest features.
 
-The guest password is kept only as a hash, in a small install drive that is removed once Alpine is installed. **This is new and has not been run against a real Alpine ISO yet.** Within a minute of starting, the screen should say `VaultDesk: installing Alpine`. Its log is in `~/VaultDesk/NAME/install.log`. If it stops, keep a screenshot, and use the manual setup below.
+| ISO | Method |
+|---|---|
+| Alpine | overlay applied by the live CD |
+| Arch | cloud-init and `pacstrap` |
+| Debian, Kali | installer preseed |
+| Ubuntu | autoinstall |
+
+![Automate creation](docs/screens/app-automate.png)
+
+It erases only the new virtual disk and needs the internet. Debian, Kali and Ubuntu power off after installing, and VaultDesk starts them again. **None of these has been run against a real ISO yet.** The log is `~/VaultDesk/NAME/install.log`.
 
 ## Set up a Linux guest
 

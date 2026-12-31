@@ -131,12 +131,12 @@ fn start(name: &str) -> Res {
     }
     q.args(["-object", "secret,id=k,file=/dev/stdin", "-drive"])
         .arg(format!("file={},if=none,id=disk,format=qcow2,discard=unmap,encrypt.key-secret=k", esc(&disk)));
-    // bootindex: the disk first, so an empty disk falls through to the installer CD.
-    q.args(["-device", "virtio-blk-pci,drive=disk,bootindex=0"]);
+    // bootindex: disk, then CD. Index 0 is left for the installer kernel of an automatic install.
+    q.args(["-device", "virtio-blk-pci,drive=disk,bootindex=1"]);
     let iso = get("iso");
     if Path::new(&iso).is_file() {
         q.arg("-drive").arg(format!("file={},if=none,id=cd,media=cdrom,readonly=on", esc(Path::new(&iso))));
-        q.args(["-device", "ide-cd,drive=cd,bootindex=1"]);
+        q.args(["-device", "ide-cd,drive=cd,bootindex=2"]);
     }
     let nic = match get("net").as_str() {
         "offline" => "none".to_string(),
@@ -160,13 +160,23 @@ fn start(name: &str) -> Res {
         .arg("-qmp").arg(format!("unix:{},server=on,wait=off", esc(&mon)));
     // Absolute pointer (no mouse grab) and, if chosen, a folder the guest mounts with tag "shared".
     q.args(["-device", "qemu-xhci", "-device", "usb-tablet"]);
-    // Express install: a read-only USB drive with the unattended setup, until the guest reports success.
-    let (seed, log) = (home().join(name).join("seed"), home().join(name).join("install.log"));
-    if fs::read(&log).is_ok_and(|l| String::from_utf8_lossy(&l).contains("VD-INSTALLED")) { let _ = fs::remove_dir_all(&seed); }
-    if seed.is_dir() {
-        q.arg("-drive").arg(format!("file=fat:{},format=raw,if=none,id=seed,readonly=on", esc(&seed)));
-        q.args(["-device", "virtio-blk-pci,drive=seed"]);
+    // Automatic install: answers stay attached until the guest reports success.
+    let (auto, log) = (home().join(name).join("auto"), home().join(name).join("install.log"));
+    let done = |l: &Path| fs::read(l).is_ok_and(|b| String::from_utf8_lossy(&b).contains("VD-INSTALLED"));
+    if done(&log) { let _ = fs::remove_dir_all(&auto); }
+    let kind = fs::read_to_string(auto.join("kind")).unwrap_or_default();
+    let boots_installer = auto.join("vmlinuz").is_file();
+    if auto.is_dir() {
         q.arg("-serial").arg(format!("file:{}", log.display()));
+        if matches!(kind.as_str(), "alpine" | "arch" | "ubuntu") {
+            let label = if kind == "alpine" { "" } else { ",label=CIDATA" };
+            q.arg("-drive").arg(format!("driver=vvfat,dir={},if=none,id=seed,readonly=on{label}", esc(&auto.join("disk"))));
+            q.args(["-device", "virtio-blk-pci,drive=seed"]);
+        }
+        if boots_installer {
+            q.arg("-no-reboot").arg("-kernel").arg(auto.join("vmlinuz")).arg("-initrd").arg(auto.join("initrd"))
+                .arg("-append").arg(fs::read_to_string(auto.join("append")).unwrap_or_default());
+        }
     }
     q.arg("-chardev").arg(format!("socket,id=qga,path={},server=on,wait=off", esc(&run.join(format!("{name}.qga")))));
     q.args(["-device", "virtserialport,chardev=qga,name=org.qemu.guest_agent.0"]);
@@ -174,7 +184,9 @@ fn start(name: &str) -> Res {
     if Path::new(&share).is_dir() {
         q.arg("-virtfs").arg(format!("local,path={},mount_tag=shared,security_model=none", esc(Path::new(&share))));
     }
-    feed(q, &pass)
+    feed(q, &pass)?;
+    if boots_installer && done(&log) { println!("RELAUNCH"); }
+    Ok(())
 }
 
 fn set(name: &str, cpus: u32, ram: u32, net: &str, fwd: &str) -> Res {
@@ -304,14 +316,26 @@ fn fetch(d: &str) -> Res {
     Ok(())
 }
 
-/// Unattended Alpine install: an overlay the live CD applies by itself.
-fn express(name: &str, user: &str) -> Res {
+const DESKTOPS: [&str; 6] = ["xfce", "lxqt", "mate", "gnome", "plasma", "none"];
+
+fn run(c: &mut Command, what: &str) -> Res {
+    if c.status().map_err(|e| format!("{what}: {e}"))?.success() { Ok(()) } else { Err(format!("{what} failed")) }
+}
+
+/// Unattended install: each distro gets the answer file its own installer reads.
+fn express(name: &str, user: &str, desktop: &str, flags: &str) -> Res {
     check_name(name)?;
-    conf(name)?;
+    let iso = conf(name)?.get("iso").cloned().unwrap_or_default();
     if user == "root" || user.len() > 30 || !user.starts_with(|c: char| c.is_ascii_lowercase())
         || !user.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_') {
         return Err("Guest user name: small letters, numbers, - or _, starting with a letter".into());
     }
+    if !DESKTOPS.contains(&desktop) || !flags.split(',').all(|f| ["", "autologin", "dev", "tz"].contains(&f)) {
+        return Err("Unknown desktop or option".into());
+    }
+    let file = Path::new(&iso).file_name().unwrap_or_default().to_string_lossy().to_lowercase();
+    let kind = ["alpine", "kali", "debian", "ubuntu", "arch"].into_iter().find(|k| file.contains(k))
+        .ok_or("Automatic install works with Alpine, Arch, Debian, Kali and Ubuntu ISOs")?;
     let pass = passphrase()?;
     if pass.is_empty() { return Err("Choose a password for the guest".into()); }
     let mut child = Command::new("openssl").args(["passwd", "-6", "-stdin"])
@@ -320,30 +344,78 @@ fn express(name: &str, user: &str) -> Res {
     let out = child.wait_with_output().map_err(err)?;
     let hash = String::from_utf8_lossy(&out.stdout).trim().to_string();
     if !out.status.success() || !hash.starts_with("$6$") { return Err("Could not hash the password with openssl".into()); }
-    let dir = home().join(name);
-    let (tree, seed) = (dir.join("ovl"), dir.join("seed"));
-    let put = |path: &str, text: &str| -> Res {
-        let p = tree.join(path);
+    let zone = fs::read_link("/etc/localtime").ok()
+        .and_then(|p| p.to_string_lossy().split_once("zoneinfo/").map(|(_, z)| z.to_string()))
+        .filter(|z| flags.contains("tz") && z.chars().all(|c| c.is_ascii_alphanumeric() || "_+-/".contains(c)))
+        .unwrap_or_default();
+    let host = name.replace('_', "-");
+    let (mirror, path) = if kind == "kali" { ("http.kali.org", "kali") } else { ("deb.debian.org", "debian") };
+    let fill = |t: &str| t.replace("@USER@", user).replace("@HOST@", &host).replace("@HASH@", &hash)
+        .replace("@DESKTOP@", desktop).replace("@FLAGS@", flags).replace("@TZ@", &zone)
+        .replace("@MIRROR@", mirror).replace("@DIR@", path);
+    let auto = home().join(name).join("auto");
+    let _ = fs::remove_dir_all(&auto);
+    let (disk, work) = (auto.join("disk"), auto.join("work"));
+    let put = |p: PathBuf, text: String| -> Res {
         fs::create_dir_all(p.parent().ok_or("bad path")?).map_err(err)?;
         fs::write(p, text).map_err(err)
     };
-    let install = include_str!("../../guest/express/install.sh")
-        .replace("@USER@", user).replace("@HOST@", &name.replace('_', "-")).replace("@HASH@", &hash);
-    put("etc/.default_boot_services", "")?;
-    put("etc/issue", "VaultDesk is installing this machine by itself. Do not log in, just wait.\n\n")?;
-    put("etc/vd-setup.sh", include_str!("../../guest/setup.sh"))?;
-    put("etc/vd-first.sh", include_str!("../../guest/express/first-boot.sh"))?;
-    put("etc/vd-express.sh", &install)?;
-    put("etc/local.d/vd-express.start", "#!/bin/sh\nsetsid sh /etc/vd-express.sh </dev/null >/dev/tty1 2>&1 &\n")?;
-    fs::set_permissions(tree.join("etc/local.d/vd-express.start"), fs::Permissions::from_mode(0o755)).map_err(err)?;
-    fs::create_dir_all(tree.join("etc/runlevels/default")).map_err(err)?;
-    std::os::unix::fs::symlink("/etc/init.d/local", tree.join("etc/runlevels/default/local")).map_err(err)?;
-    fs::create_dir_all(&seed).map_err(err)?;
-    // Root ownership and normal modes inside the guest, whatever they are here.
-    let ok = Command::new("tar").args(["--owner=0", "--group=0", "--numeric-owner", "--mode=u+w,a+rX", "-C"]).arg(&tree)
-        .arg("-czf").arg(seed.join("vd.apkovl.tar.gz")).arg("etc").status().map_err(err)?.success();
-    let _ = fs::remove_dir_all(&tree);
-    if ok { Ok(()) } else { Err("Could not build the install overlay".into()) }
+    fs::create_dir_all(&disk).map_err(err)?;
+    put(auto.join("kind"), kind.into())?;
+    let post = fill(include_str!("../../guest/express/post.sh"));
+    let setup = include_str!("../../guest/setup.sh").to_string();
+    // Copies the installer's kernel out of the ISO so that answers can be passed to it.
+    let kernel = |kernel: &str, initrd: &str, args: &str| -> Res {
+        fs::create_dir_all(&work).map_err(err)?;
+        run(Command::new("bsdtar").arg("-xf").arg(&iso).arg("-C").arg(&work).args([kernel, initrd]), "Reading the ISO (bsdtar)")?;
+        for (from, to) in [(kernel, "vmlinuz"), (initrd, "initrd")] {
+            fs::rename(work.join(from), auto.join(to)).map_err(err)?;
+            fs::set_permissions(auto.join(to), fs::Permissions::from_mode(0o600)).map_err(err)?;
+        }
+        put(auto.join("append"), args.into())
+    };
+    match kind {
+        "alpine" => {
+            let tree = work.clone();
+            put(tree.join("etc/.default_boot_services"), String::new())?;
+            put(tree.join("etc/issue"), "VaultDesk is installing this machine by itself. Do not log in, just wait.\n\n".into())?;
+            put(tree.join("etc/vd-setup.sh"), setup)?;
+            put(tree.join("etc/vd-post.sh"), post)?;
+            put(tree.join("etc/vd-first.sh"), include_str!("../../guest/express/first-boot.sh").into())?;
+            put(tree.join("etc/vd-express.sh"), fill(include_str!("../../guest/express/install.sh")))?;
+            let start = tree.join("etc/local.d/vd-express.start");
+            put(start.clone(), "#!/bin/sh\nsetsid sh /etc/vd-express.sh </dev/null >/dev/tty1 2>&1 &\n".into())?;
+            fs::set_permissions(start, fs::Permissions::from_mode(0o755)).map_err(err)?;
+            fs::create_dir_all(tree.join("etc/runlevels/default")).map_err(err)?;
+            std::os::unix::fs::symlink("/etc/init.d/local", tree.join("etc/runlevels/default/local")).map_err(err)?;
+            run(Command::new("tar").args(["--owner=0", "--group=0", "--numeric-owner", "--mode=u+w,a+rX", "-C"]).arg(&tree)
+                .arg("-czf").arg(disk.join("vd.apkovl.tar.gz")).arg("etc"), "Building the install overlay")?;
+        }
+        "arch" | "ubuntu" => {
+            put(disk.join("meta-data"), format!("instance-id: vd-{host}\nlocal-hostname: {host}\n"))?;
+            put(disk.join("vd-post.sh"), post)?;
+            put(disk.join("vd-setup.sh"), setup)?;
+            if kind == "arch" {
+                put(disk.join("user-data"), include_str!("../../guest/express/arch.yaml").into())?;
+                put(disk.join("arch.sh"), fill(include_str!("../../guest/express/arch.sh")))?;
+            } else {
+                put(disk.join("user-data"), fill(include_str!("../../guest/express/ubuntu.yaml")))?;
+                kernel("casper/vmlinuz", "casper/initrd", "autoinstall")?;
+            }
+        }
+        _ => {
+            kernel("install.amd/vmlinuz", "install.amd/initrd.gz", "auto=true priority=critical")?;
+            put(work.join("preseed.cfg"), fill(include_str!("../../guest/express/preseed.cfg")))?;
+            put(work.join("vd/vd-post.sh"), post)?;
+            put(work.join("vd/vd-setup.sh"), setup)?;
+            // The answers join the installer's initrd as a second archive.
+            run(Command::new("sh").arg("-c")
+                .arg("printf 'preseed.cfg\\nvd\\nvd/vd-post.sh\\nvd/vd-setup.sh\\n' | cpio -o -H newc --quiet | gzip >> ../initrd")
+                .current_dir(&work), "Adding answers to the installer (cpio)")?;
+        }
+    }
+    let _ = fs::remove_dir_all(&work);
+    Ok(())
 }
 
 fn main() {
@@ -375,7 +447,7 @@ fn main() {
                 .arg(format!("driver=qcow2,encrypt.key-secret=k,file.filename={}", esc(&home().join(n).join("disk.qcow2"))));
             feed(c, &passphrase()?).map_err(|_| "Wrong passphrase".to_string())
         }),
-        ["express", n, user] => express(n, user),
+        ["express", n, user, desktop, flags] => express(n, user, desktop, flags),
         ["share", n] => check_name(n).and_then(|_| conf(n)).map(|c| println!("{}", c.get("share").cloned().unwrap_or_default())),
         ["share", n, dir] => check_name(n).and_then(|_| {
             conf(n)?;
@@ -398,7 +470,7 @@ fn main() {
         [cmd @ ("pause" | "resume" | "shutdown" | "kill"), n] => check_name(n).and_then(|_| {
             let q = match *cmd { "pause" => "stop", "resume" => "cont", "shutdown" => "system_powerdown", _ => "quit" };
             if *cmd == "shutdown" { agent_shutdown(n); }
-            qmp(n, q).map(|_| ())
+            qmp(n, q).map(|_| ()).or_else(|e| if q == "quit" && e.contains("Broken pipe") { Ok(()) } else { Err(e) })
         }),
         ["delete", n] => check_name(n).and_then(|_| {
             conf(n)?;

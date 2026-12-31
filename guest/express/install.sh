@@ -8,7 +8,7 @@ printf 'Welcome to Alpine Linux\n\n' > /etc/issue
 sleep 15
 chvt 1 2>/dev/null
 say "installing Alpine. No typing is needed."
-mv /etc/vd-setup.sh /etc/vd-first.sh /tmp/
+mv /etc/vd-setup.sh /etc/vd-first.sh /etc/vd-post.sh /tmp/
 cat > /tmp/answers <<'A'
 KEYMAPOPTS="us us"
 HOSTNAMEOPTS="@HOST@"
@@ -39,7 +39,7 @@ for p in /dev/vda?; do
 done
 [ -f /mnt/etc/alpine-release ] || { say "installed system not found"; exit 1; }
 printf 'root:%s\n@USER@:%s\n' '@HASH@' '@HASH@' | chroot /mnt chpasswd -e
-cp /tmp/vd-setup.sh /tmp/vd-first.sh /mnt/etc/
+cp /tmp/vd-setup.sh /tmp/vd-first.sh /tmp/vd-post.sh /mnt/etc/
 printf '#!/bin/sh\nsetsid sh /etc/vd-first.sh </dev/null >/dev/tty1 2>&1 &\n' > /mnt/etc/local.d/vd-first.start
 chmod 755 /mnt/etc/local.d/vd-first.start
 mkdir -p /mnt/etc/runlevels/default

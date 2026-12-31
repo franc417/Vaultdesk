@@ -1,0 +1,15 @@
+#cloud-config
+autoinstall:
+  version: 1
+  identity:
+    hostname: "@HOST@"
+    username: "@USER@"
+    password: "@HASH@"
+  storage:
+    layout:
+      name: direct
+  late-commands:
+    - mkdir -p /run/vd && mount -L CIDATA /run/vd && cp /run/vd/vd-post.sh /run/vd/vd-setup.sh /target/root/
+    - curtin in-target -- sh /root/vd-post.sh
+    - echo VD-INSTALLED > /dev/ttyS0
+  shutdown: poweroff
